@@ -206,6 +206,23 @@ class EvaluationCandidate:
         if not math.isfinite(self.created_at) or self.created_at < 0:
             raise EvaluationPolicyError("Candidate creation time is invalid")
 
+    def to_json(self) -> JsonObject:
+        """Return the immutable candidate binding without storage paths."""
+
+        return {
+            "candidate_id": self.candidate_id,
+            "experiment_id": self.experiment_id,
+            "experiment_checksum": self.experiment_checksum,
+            "case_id": self.case_id,
+            "arm": self.arm.value,
+            "project_id": self.project_id,
+            "take_id": self.take_id,
+            "audio_artifact_id": self.audio_artifact_id,
+            "audio_sha256": self.audio_sha256,
+            "manifest_sha256": self.manifest_sha256,
+            "created_at": self.created_at,
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class RubricScores:
@@ -289,6 +306,20 @@ class PairwiseAssignment:
             "samples": ["sample_a", "sample_b"],
         }
 
+    def to_json(self) -> JsonObject:
+        """Return the private registry form containing candidate bindings."""
+
+        return {
+            "assignment_id": self.assignment_id,
+            "experiment_id": self.experiment_id,
+            "pair_id": self.pair_id,
+            "case_id": self.case_id,
+            "reviewer_id": self.reviewer_id,
+            "sample_a_candidate_id": self.sample_a_candidate_id,
+            "sample_b_candidate_id": self.sample_b_candidate_id,
+            "created_at": self.created_at,
+        }
+
 
 def balance_assignment_order(
     first_candidate_id: str,
@@ -364,6 +395,23 @@ class PairwiseRating:
         """Return whether this rating belongs to the preregistered native population."""
 
         return self.source is RatingSource.NATIVE_HUMAN and self.consented
+
+    def to_json(self) -> JsonObject:
+        """Return the immutable minimal rating record."""
+
+        return {
+            "rating_id": self.rating_id,
+            "assignment_id": self.assignment_id,
+            "reviewer_id": self.reviewer_id,
+            "source": self.source.value,
+            "reviewer_region": self.reviewer_region,
+            "consented": self.consented,
+            "preference": self.preference.value,
+            "sample_a_scores": self.sample_a_scores.to_json(),
+            "sample_b_scores": self.sample_b_scores.to_json(),
+            "note": self.note.strip() if self.note is not None else None,
+            "submitted_at": self.submitted_at,
+        }
 
 
 def json_checksum(payload: JsonObject) -> str:

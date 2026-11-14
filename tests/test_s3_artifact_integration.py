@@ -46,6 +46,12 @@ class S3ArtifactIntegrationTests(unittest.TestCase):
             connection.execute(
                 """
                 TRUNCATE TABLE
+                    evaluation_ratings,
+                    evaluation_assignments,
+                    evaluation_metrics,
+                    evaluation_reports,
+                    evaluation_candidates,
+                    evaluation_experiments,
                     chat_events,
                     chat_turns,
                     chat_conversations,

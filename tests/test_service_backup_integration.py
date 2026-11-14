@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -21,10 +22,23 @@ from agent_music.artifact_store import ArtifactWrite
 from agent_music.chat_repository import ChatEventKind
 from agent_music.config import HarnessSettings
 from agent_music.domain import ArtifactId, DocumentType, ProjectId, RevisionId, UserId
+from agent_music.evaluation import (
+    EvaluationCandidate,
+    ExperimentArm,
+    PairwiseAssignment,
+    PairwisePreference,
+    PairwiseRating,
+    RatingSource,
+    RubricScores,
+    preregister_experiment,
+)
+from agent_music.evaluation_benchmark import load_vietnamese_benchmark
+from agent_music.evaluation_repository import create_metric_record, create_report_record
 from agent_music.job_store import JobStore
 from agent_music.models import JobState
 from agent_music.postgres_approval_repository import PostgresApprovalRepository
 from agent_music.postgres_chat_repository import PostgresChatRepository
+from agent_music.postgres_evaluation_repository import PostgresEvaluationRepository
 from agent_music.postgres_job_store import PostgresJobStore
 from agent_music.postgres_migrations import POSTGRES_MIGRATIONS
 from agent_music.postgres_project_repository import PostgresProjectRepository
@@ -105,6 +119,7 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
         projects = PostgresProjectRepository(settings.postgres_dsn)
         approvals = PostgresApprovalRepository(settings.postgres_dsn)
         chats = PostgresChatRepository(settings.postgres_dsn)
+        evaluations = PostgresEvaluationRepository(settings.postgres_dsn)
         executions = PostgresToolExecutionRepository(settings.postgres_dsn)
         jobs: JobStore = PostgresJobStore(settings.postgres_dsn)
         try:
@@ -124,6 +139,109 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
                 reason="backup contract",
                 revision_id=RevisionId("rev_backup_plan"),
                 created_at=1_001.0,
+            )
+            dataset = load_vietnamese_benchmark()
+            experiment = preregister_experiment(
+                experiment_id="exp_backup_evaluation",
+                dataset_id=dataset.dataset_id,
+                dataset_checksum=dataset.checksum,
+                subset="evaluation",
+                arms=(ExperimentArm.FOCUSED_REPAIR, ExperimentArm.REGENERATE_ALL),
+                hypothesis="Focused repair preserves source context.",
+                primary_outcome="overall_preference",
+                population="synthetic backup acceptance only",
+                confidence_level=0.95,
+                minimum_native_ratings_per_pair=3,
+                random_seed=10,
+                created_at=1_001.5,
+            )
+            evaluations.create_experiment(owner_id=owner, spec=experiment)
+            audio_sha256 = hashlib.sha256(b"backup-audio-bytes").hexdigest()
+            manifest_sha256 = hashlib.sha256(b'{"schema_version":1}\n').hexdigest()
+            evaluation_candidates = (
+                EvaluationCandidate(
+                    candidate_id="candidate_backup_focus",
+                    experiment_id=experiment.experiment_id,
+                    experiment_checksum=experiment.checksum,
+                    case_id="s10_vi_097",
+                    arm=ExperimentArm.FOCUSED_REPAIR,
+                    project_id=str(project_id),
+                    take_id="take_backup_focus",
+                    audio_artifact_id="art_backup_audio",
+                    audio_sha256=audio_sha256,
+                    manifest_sha256=manifest_sha256,
+                    created_at=1_002.0,
+                ),
+                EvaluationCandidate(
+                    candidate_id="candidate_backup_regenerate",
+                    experiment_id=experiment.experiment_id,
+                    experiment_checksum=experiment.checksum,
+                    case_id="s10_vi_097",
+                    arm=ExperimentArm.REGENERATE_ALL,
+                    project_id=str(project_id),
+                    take_id="take_backup_regenerate",
+                    audio_artifact_id="art_backup_audio",
+                    audio_sha256=audio_sha256,
+                    manifest_sha256=manifest_sha256,
+                    created_at=1_002.0,
+                ),
+            )
+            for candidate in evaluation_candidates:
+                evaluations.register_candidate(owner_id=owner, candidate=candidate)
+            evaluation_assignment = PairwiseAssignment(
+                assignment_id="assignment_backup_evaluation",
+                experiment_id=experiment.experiment_id,
+                pair_id="pair_backup_evaluation",
+                case_id="s10_vi_097",
+                reviewer_id="reviewer_backup_synthetic",
+                sample_a_candidate_id=evaluation_candidates[0].candidate_id,
+                sample_b_candidate_id=evaluation_candidates[1].candidate_id,
+                created_at=1_003.0,
+            )
+            evaluations.create_assignment(owner_id=owner, assignment=evaluation_assignment)
+            evaluations.submit_rating(
+                owner_id=owner,
+                rating=PairwiseRating(
+                    rating_id="rating_backup_evaluation",
+                    assignment_id=evaluation_assignment.assignment_id,
+                    reviewer_id=evaluation_assignment.reviewer_id,
+                    source=RatingSource.SYNTHETIC,
+                    reviewer_region=None,
+                    consented=True,
+                    preference=PairwisePreference.TIE,
+                    sample_a_scores=RubricScores(3, 3, 3, 3, 3),
+                    sample_b_scores=RubricScores(3, 3, 3, 3, 3),
+                    note=None,
+                    submitted_at=1_004.0,
+                ),
+            )
+            evaluations.record_metric(
+                owner_id=owner,
+                record=create_metric_record(
+                    metric_id="metric_backup_evaluation",
+                    experiment_id=experiment.experiment_id,
+                    candidate_id=evaluation_candidates[0].candidate_id,
+                    metric_type="technical_audio",
+                    payload={"technical_quality_score": 100.0},
+                    created_at=1_005.0,
+                ),
+            )
+            evaluations.publish_report(
+                owner_id=owner,
+                report=create_report_record(
+                    report_id="report_backup_evaluation",
+                    experiment_id=experiment.experiment_id,
+                    population="synthetic backup acceptance only",
+                    payload={
+                        "claim_eligible": False,
+                        "eligible_native_rating_count": 0,
+                    },
+                    markdown=(
+                        "# Backup evaluation\n\n"
+                        "Synthetic persistence evidence; no Vietnamese quality claim.\n"
+                    ),
+                    created_at=1_006.0,
+                ),
             )
             chats.get_or_create_conversation(owner_id=owner, project_id=project_id)
             chat_claim = chats.begin_user_turn(
@@ -213,6 +331,7 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
         finally:
             jobs.close()
             executions.close()
+            evaluations.close()
             chats.close()
             approvals.close()
             projects.close()
@@ -254,6 +373,7 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
         projects = PostgresProjectRepository(settings.postgres_dsn, migrate=False)
         approvals = PostgresApprovalRepository(settings.postgres_dsn, migrate=False)
         chats = PostgresChatRepository(settings.postgres_dsn, migrate=False)
+        evaluations = PostgresEvaluationRepository(settings.postgres_dsn, migrate=False)
         executions = PostgresToolExecutionRepository(settings.postgres_dsn, migrate=False)
         jobs = PostgresJobStore(settings.postgres_dsn, migrate=False)
         try:
@@ -289,6 +409,37 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
                     project_id=project_id,
                     after_sequence=0,
                     limit=100,
+                )
+            experiment = evaluations.get_experiment(
+                owner_id=owner,
+                experiment_id="exp_backup_evaluation",
+            )
+            self.assertEqual("evaluation", experiment.subset)
+            rating = evaluations.get_rating_for_assignment(
+                owner_id=owner,
+                assignment_id="assignment_backup_evaluation",
+            )
+            assert rating is not None
+            self.assertEqual(RatingSource.SYNTHETIC, rating.source)
+            self.assertEqual(
+                1,
+                len(
+                    evaluations.list_metrics(
+                        owner_id=owner,
+                        experiment_id=experiment.experiment_id,
+                    )
+                ),
+            )
+            reports = evaluations.list_reports(
+                owner_id=owner,
+                experiment_id=experiment.experiment_id,
+            )
+            self.assertEqual(1, len(reports))
+            self.assertFalse(reports[0].payload["claim_eligible"])
+            with self.assertRaises(KeyError):
+                evaluations.get_experiment(
+                    owner_id=other,
+                    experiment_id=experiment.experiment_id,
                 )
             approvals.require_approved(
                 approval_id="approval_backup_gpu",
@@ -342,6 +493,7 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
         finally:
             jobs.close()
             executions.close()
+            evaluations.close()
             chats.close()
             approvals.close()
             projects.close()
@@ -409,6 +561,12 @@ def _reset_source_database(dsn: str) -> None:
         connection.execute(
             """
             TRUNCATE TABLE
+                evaluation_ratings,
+                evaluation_assignments,
+                evaluation_metrics,
+                evaluation_reports,
+                evaluation_candidates,
+                evaluation_experiments,
                 chat_events,
                 chat_turns,
                 chat_conversations,

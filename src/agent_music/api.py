@@ -99,6 +99,29 @@ from agent_music.domain import (
     UserId,
     validate_identifier,
 )
+from agent_music.evaluation import (
+    EvaluationCandidate,
+    EvaluationPolicyError,
+    ExperimentArm,
+    ExperimentSpec,
+    PairwisePreference,
+    PairwiseRating,
+    RatingSource,
+    RubricScores,
+    preregister_experiment,
+)
+from agent_music.evaluation_benchmark import benchmark_coverage
+from agent_music.evaluation_repository import (
+    EvaluationReportRecord,
+    EvaluationRepository,
+    ImmutableEvaluationConflictError,
+)
+from agent_music.evaluation_repository_factory import build_evaluation_repository
+from agent_music.evaluation_service import EvaluationService
+from agent_music.evaluation_telemetry import (
+    PrivacyControlledEvaluationTelemetry,
+    build_evaluation_telemetry,
+)
 from agent_music.generation import GenerationContractError, request_from_json, request_to_json
 from agent_music.generation_service import (
     GenerationCandidate,
@@ -566,6 +589,169 @@ class ChatEventPageResponse(BaseModel):
     next_cursor: str | None
 
 
+class EvaluationBenchmarkResponse(BaseModel):
+    """Frozen benchmark identity and fixed-dimension coverage."""
+
+    dataset_id: str
+    version: str
+    title: str
+    checksum: str
+    coverage: dict[str, Any]
+
+
+class CreateEvaluationExperimentRequest(BaseModel):
+    """Preregister one comparison before attaching candidate results."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    experiment_id: str = Field(min_length=3, max_length=128)
+    dataset_id: str = Field(min_length=3, max_length=128)
+    dataset_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
+    subset: str
+    arms: list[str] = Field(min_length=2, max_length=5)
+    hypothesis: str = Field(min_length=1, max_length=2_000)
+    primary_outcome: str
+    population: str = Field(min_length=1, max_length=256)
+    confidence_level: float = Field(ge=0.8, le=0.999)
+    minimum_native_ratings_per_pair: int = Field(ge=2, le=100)
+    random_seed: int = Field(ge=0)
+
+
+class EvaluationExperimentResponse(BaseModel):
+    """Immutable public preregistration and evidence counts."""
+
+    experiment_id: str
+    dataset_id: str
+    dataset_checksum: str
+    subset: str
+    arms: list[str]
+    hypothesis: str
+    primary_outcome: str
+    population: str
+    confidence_level: float
+    minimum_native_ratings_per_pair: int
+    random_seed: int
+    created_at: float
+    checksum: str
+    candidate_count: int = 0
+    assignment_count: int = 0
+    rating_count: int = 0
+    report_count: int = 0
+
+
+class EvaluationExperimentPageResponse(BaseModel):
+    """Bounded list of owned evaluation experiments."""
+
+    items: list[EvaluationExperimentResponse]
+
+
+class RegisterEvaluationCandidateRequest(BaseModel):
+    """Bind one existing immutable take to a preregistered benchmark arm."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: str = Field(min_length=3, max_length=128)
+    case_id: str = Field(min_length=3, max_length=128)
+    arm: str
+    project_id: str = Field(min_length=3, max_length=128)
+    take_id: str = Field(min_length=3, max_length=128)
+
+
+class EvaluationCandidateResponse(BaseModel):
+    """Registered candidate binding without storage paths."""
+
+    candidate_id: str
+    experiment_id: str
+    case_id: str
+    arm: str
+    project_id: str
+    take_id: str
+    audio_sha256: str
+    manifest_sha256: str
+    created_at: float
+
+
+class CreateEvaluationAssignmentRequest(BaseModel):
+    """Create one deterministic blind pair for an opaque reviewer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assignment_id: str = Field(min_length=3, max_length=128)
+    pair_id: str = Field(min_length=3, max_length=128)
+    case_id: str = Field(min_length=3, max_length=128)
+    reviewer_id: str = Field(min_length=3, max_length=128)
+    first_candidate_id: str = Field(min_length=3, max_length=128)
+    second_candidate_id: str = Field(min_length=3, max_length=128)
+
+
+class EvaluationAssignmentResponse(BaseModel):
+    """Blind browser assignment without candidate or arm identity."""
+
+    assignment_id: str
+    experiment_id: str
+    case_id: str
+    samples: list[str]
+    completed: bool
+
+
+class EvaluationRubricRequest(BaseModel):
+    """Published five-dimension 1-to-5 rating rubric."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    intelligibility: int = Field(ge=1, le=5)
+    tone: int = Field(ge=1, le=5)
+    phrasing: int = Field(ge=1, le=5)
+    singability: int = Field(ge=1, le=5)
+    structure: int = Field(ge=1, le=5)
+
+
+class SubmitEvaluationRatingRequest(BaseModel):
+    """Submit one final consented rating for a blind assignment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rating_id: str = Field(min_length=3, max_length=128)
+    reviewer_id: str = Field(min_length=3, max_length=128)
+    source: str
+    reviewer_region: str | None = Field(default=None, max_length=64)
+    consented: bool
+    preference: str
+    sample_a_scores: EvaluationRubricRequest
+    sample_b_scores: EvaluationRubricRequest
+    note: str | None = Field(default=None, min_length=1, max_length=500)
+
+
+class EvaluationRatingResponse(BaseModel):
+    """Minimal final-rating receipt without candidate identity."""
+
+    rating_id: str
+    assignment_id: str
+    source: str
+    submitted_at: float
+    claim_eligible: bool
+
+
+class CreateEvaluationReportRequest(BaseModel):
+    """Publish one reproducible report from immutable registered evidence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_id: str = Field(min_length=3, max_length=128)
+
+
+class EvaluationReportResponse(BaseModel):
+    """Published report with explicit claim boundary."""
+
+    report_id: str
+    experiment_id: str
+    population: str
+    payload: dict[str, Any]
+    markdown: str
+    created_at: float
+    checksum: str
+
+
 class ApiError(RuntimeError):
     """Safe public service error with a stable machine-readable code."""
 
@@ -937,6 +1123,63 @@ def _serialize_take(take: TakeLibraryEntry) -> ProjectTakeResponse:
     )
 
 
+def _serialize_evaluation_experiment(
+    spec: ExperimentSpec,
+    *,
+    candidate_count: int = 0,
+    assignment_count: int = 0,
+    rating_count: int = 0,
+    report_count: int = 0,
+) -> EvaluationExperimentResponse:
+    return EvaluationExperimentResponse(
+        experiment_id=spec.experiment_id,
+        dataset_id=spec.dataset_id,
+        dataset_checksum=spec.dataset_checksum,
+        subset=spec.subset,
+        arms=[arm.value for arm in spec.arms],
+        hypothesis=spec.hypothesis,
+        primary_outcome=spec.primary_outcome,
+        population=spec.population,
+        confidence_level=spec.confidence_level,
+        minimum_native_ratings_per_pair=spec.minimum_native_ratings_per_pair,
+        random_seed=spec.random_seed,
+        created_at=spec.created_at,
+        checksum=spec.checksum,
+        candidate_count=candidate_count,
+        assignment_count=assignment_count,
+        rating_count=rating_count,
+        report_count=report_count,
+    )
+
+
+def _serialize_evaluation_candidate(
+    candidate: EvaluationCandidate,
+) -> EvaluationCandidateResponse:
+    return EvaluationCandidateResponse(
+        candidate_id=candidate.candidate_id,
+        experiment_id=candidate.experiment_id,
+        case_id=candidate.case_id,
+        arm=candidate.arm.value,
+        project_id=candidate.project_id,
+        take_id=candidate.take_id,
+        audio_sha256=candidate.audio_sha256,
+        manifest_sha256=candidate.manifest_sha256,
+        created_at=candidate.created_at,
+    )
+
+
+def _serialize_evaluation_report(report: EvaluationReportRecord) -> EvaluationReportResponse:
+    return EvaluationReportResponse(
+        report_id=report.report_id,
+        experiment_id=report.experiment_id,
+        population=report.population,
+        payload=cast(dict[str, Any], report.payload),
+        markdown=report.markdown,
+        created_at=report.created_at,
+        checksum=report.checksum,
+    )
+
+
 def create_app(
     settings: HarnessSettings | None = None,
     harness: GpuHarness | None = None,
@@ -948,6 +1191,8 @@ def create_app(
     chat_repository: ChatRepository | None = None,
     chat_executor: ChatExecutor | None = None,
     approval_repository: ApprovalRepository | None = None,
+    evaluation_repository: EvaluationRepository | None = None,
+    evaluation_product_telemetry: PrivacyControlledEvaluationTelemetry | None = None,
 ) -> FastAPI:
     """Build an application with owned or explicitly injected service adapters."""
 
@@ -967,6 +1212,13 @@ def create_app(
     owns_chat_repository = chat_repository is None
     resolved_approval_repository = approval_repository
     owns_approval_repository = approval_repository is None
+    resolved_evaluation_repository = evaluation_repository
+    owns_evaluation_repository = evaluation_repository is None
+    resolved_evaluation_telemetry = evaluation_product_telemetry
+    owns_evaluation_telemetry = evaluation_product_telemetry is None
+    resolved_evaluation_service = (
+        EvaluationService(evaluation_repository) if evaluation_repository is not None else None
+    )
     resolved_chat_executor = chat_executor
     owns_chat_executor = False
     resolved_chat_service = (
@@ -979,6 +1231,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         nonlocal resolved_approval_repository
+        nonlocal resolved_evaluation_repository, resolved_evaluation_service
+        nonlocal resolved_evaluation_telemetry
         nonlocal owns_chat_executor, resolved_chat_executor
         nonlocal resolved_chat_repository, resolved_chat_service, resolved_project_repository
         app.state.harness = resolved_harness
@@ -988,6 +1242,15 @@ def create_app(
         if resolved_approval_repository is None:
             resolved_approval_repository = build_approval_repository(resolved_settings)
         app.state.approval_repository = resolved_approval_repository
+        if resolved_evaluation_repository is None:
+            resolved_evaluation_repository = build_evaluation_repository(resolved_settings)
+        app.state.evaluation_repository = resolved_evaluation_repository
+        if resolved_evaluation_service is None:
+            resolved_evaluation_service = EvaluationService(resolved_evaluation_repository)
+        app.state.evaluation_service = resolved_evaluation_service
+        if resolved_evaluation_telemetry is None:
+            resolved_evaluation_telemetry = build_evaluation_telemetry(resolved_settings)
+        app.state.evaluation_telemetry = resolved_evaluation_telemetry
         if resolved_chat_repository is None:
             resolved_chat_repository = build_chat_repository(resolved_settings)
         if resolved_chat_service is None:
@@ -1040,7 +1303,21 @@ def create_app(
                                     ):
                                         resolved_approval_repository.close()
                                 finally:
-                                    resolved_rate_limiter.close()
+                                    try:
+                                        if (
+                                            owns_evaluation_repository
+                                            and resolved_evaluation_repository is not None
+                                        ):
+                                            resolved_evaluation_repository.close()
+                                    finally:
+                                        try:
+                                            if (
+                                                owns_evaluation_telemetry
+                                                and resolved_evaluation_telemetry is not None
+                                            ):
+                                                resolved_evaluation_telemetry.close()
+                                        finally:
+                                            resolved_rate_limiter.close()
 
     app = FastAPI(
         title="Melqivra Service API",
@@ -1167,6 +1444,42 @@ def create_app(
                 "Approval service is temporarily unavailable",
             )
         return repository
+
+    def get_evaluation_service(request: Request) -> EvaluationService:
+        service = resolved_evaluation_service
+        if service is None:
+            service = getattr(request.app.state, "evaluation_service", None)
+        if service is None:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "evaluation_service_unavailable",
+                "Evaluation service is temporarily unavailable",
+            )
+        return service
+
+    def get_evaluation_repository(request: Request) -> EvaluationRepository:
+        repository = resolved_evaluation_repository
+        if repository is None:
+            repository = getattr(request.app.state, "evaluation_repository", None)
+        if repository is None:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "evaluation_service_unavailable",
+                "Evaluation service is temporarily unavailable",
+            )
+        return repository
+
+    def get_evaluation_telemetry(request: Request) -> PrivacyControlledEvaluationTelemetry:
+        product_telemetry = resolved_evaluation_telemetry
+        if product_telemetry is None:
+            product_telemetry = getattr(request.app.state, "evaluation_telemetry", None)
+        if product_telemetry is None:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "evaluation_telemetry_unavailable",
+                "Evaluation telemetry is temporarily unavailable",
+            )
+        return product_telemetry
 
     def schedule_chat_execution(
         service: ChatService,
@@ -1574,6 +1887,568 @@ def create_app(
             authentication_method=principal.authentication_method,
             csrf_token=principal.csrf_token,
         )
+
+    @app.get(
+        "/v1/evaluations/benchmark",
+        response_model=EvaluationBenchmarkResponse,
+        responses={401: {"model": ErrorResponse}},
+    )
+    async def get_evaluation_benchmark(
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> EvaluationBenchmarkResponse:
+        del principal
+        benchmark = get_evaluation_service(request).benchmark
+        return EvaluationBenchmarkResponse(
+            dataset_id=benchmark.dataset_id,
+            version=benchmark.version,
+            title=benchmark.title,
+            checksum=benchmark.checksum,
+            coverage=cast(dict[str, Any], benchmark_coverage(benchmark.cases)),
+        )
+
+    @app.post(
+        "/v1/evaluations/experiments",
+        response_model=EvaluationExperimentResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def create_evaluation_experiment(
+        body: CreateEvaluationExperimentRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> EvaluationExperimentResponse:
+        try:
+            spec = preregister_experiment(
+                experiment_id=body.experiment_id,
+                dataset_id=body.dataset_id,
+                dataset_checksum=body.dataset_checksum,
+                subset=body.subset,
+                arms=tuple(ExperimentArm(value) for value in body.arms),
+                hypothesis=body.hypothesis,
+                primary_outcome=body.primary_outcome,
+                population=body.population,
+                confidence_level=body.confidence_level,
+                minimum_native_ratings_per_pair=body.minimum_native_ratings_per_pair,
+                random_seed=body.random_seed,
+                created_at=time.time(),
+            )
+            registered = await asyncio.to_thread(
+                get_evaluation_service(request).preregister,
+                owner_id=principal.user_id,
+                spec=spec,
+            )
+        except ImmutableEvaluationConflictError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "evaluation_record_conflict",
+                "Evaluation identifier is already bound to different content",
+            ) from error
+        except (EvaluationPolicyError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_evaluation_experiment",
+                str(error),
+            ) from error
+        return _serialize_evaluation_experiment(registered)
+
+    @app.get(
+        "/v1/evaluations/experiments",
+        response_model=EvaluationExperimentPageResponse,
+        responses={401: {"model": ErrorResponse}},
+    )
+    async def list_evaluation_experiments(
+        request: Request,
+        principal: PrincipalDependency,
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    ) -> EvaluationExperimentPageResponse:
+        repository = get_evaluation_repository(request)
+        specs = await asyncio.to_thread(
+            repository.list_experiments,
+            owner_id=principal.user_id,
+            limit=limit,
+        )
+        items: list[EvaluationExperimentResponse] = []
+        for spec in specs:
+            candidates, assignments, ratings, reports = await asyncio.gather(
+                asyncio.to_thread(
+                    repository.list_candidates,
+                    owner_id=principal.user_id,
+                    experiment_id=spec.experiment_id,
+                ),
+                asyncio.to_thread(
+                    repository.list_assignments,
+                    owner_id=principal.user_id,
+                    experiment_id=spec.experiment_id,
+                ),
+                asyncio.to_thread(
+                    repository.list_ratings,
+                    owner_id=principal.user_id,
+                    experiment_id=spec.experiment_id,
+                ),
+                asyncio.to_thread(
+                    repository.list_reports,
+                    owner_id=principal.user_id,
+                    experiment_id=spec.experiment_id,
+                ),
+            )
+            items.append(
+                _serialize_evaluation_experiment(
+                    spec,
+                    candidate_count=len(candidates),
+                    assignment_count=len(assignments),
+                    rating_count=len(ratings),
+                    report_count=len(reports),
+                )
+            )
+        return EvaluationExperimentPageResponse(items=items)
+
+    @app.get(
+        "/v1/evaluations/experiments/{experiment_id}",
+        response_model=EvaluationExperimentResponse,
+        responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+    async def get_evaluation_experiment(
+        experiment_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> EvaluationExperimentResponse:
+        repository = get_evaluation_repository(request)
+        try:
+            spec, candidates, assignments, ratings, reports = await asyncio.gather(
+                asyncio.to_thread(
+                    repository.get_experiment,
+                    owner_id=principal.user_id,
+                    experiment_id=experiment_id,
+                ),
+                asyncio.to_thread(
+                    repository.list_candidates,
+                    owner_id=principal.user_id,
+                    experiment_id=experiment_id,
+                ),
+                asyncio.to_thread(
+                    repository.list_assignments,
+                    owner_id=principal.user_id,
+                    experiment_id=experiment_id,
+                ),
+                asyncio.to_thread(
+                    repository.list_ratings,
+                    owner_id=principal.user_id,
+                    experiment_id=experiment_id,
+                ),
+                asyncio.to_thread(
+                    repository.list_reports,
+                    owner_id=principal.user_id,
+                    experiment_id=experiment_id,
+                ),
+            )
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "evaluation_experiment_not_found",
+                "Evaluation experiment not found",
+            ) from None
+        return _serialize_evaluation_experiment(
+            spec,
+            candidate_count=len(candidates),
+            assignment_count=len(assignments),
+            rating_count=len(ratings),
+            report_count=len(reports),
+        )
+
+    @app.post(
+        "/v1/evaluations/experiments/{experiment_id}/candidates",
+        response_model=EvaluationCandidateResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def register_evaluation_candidate(
+        experiment_id: str,
+        body: RegisterEvaluationCandidateRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> EvaluationCandidateResponse:
+        repository = get_evaluation_repository(request)
+        try:
+            spec = await asyncio.to_thread(
+                repository.get_experiment,
+                owner_id=principal.user_id,
+                experiment_id=experiment_id,
+            )
+            take = await get_project_take(
+                owner_id=principal.user_id,
+                project_id=ProjectId(body.project_id),
+                take_id=body.take_id,
+            )
+            candidate = EvaluationCandidate(
+                candidate_id=body.candidate_id,
+                experiment_id=experiment_id,
+                experiment_checksum=spec.checksum,
+                case_id=body.case_id,
+                arm=ExperimentArm(body.arm),
+                project_id=body.project_id,
+                take_id=body.take_id,
+                audio_artifact_id=str(take.audio_artifact.id),
+                audio_sha256=take.audio_artifact.sha256,
+                manifest_sha256=take.manifest_artifact.sha256,
+                created_at=time.time(),
+            )
+            registered = await asyncio.to_thread(
+                get_evaluation_service(request).register_candidate,
+                owner_id=principal.user_id,
+                candidate=candidate,
+            )
+        except ImmutableEvaluationConflictError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "evaluation_record_conflict",
+                "Evaluation candidate is already bound to different content",
+            ) from error
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "evaluation_candidate_source_not_found",
+                "Evaluation experiment or take not found",
+            ) from None
+        except (EvaluationPolicyError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_evaluation_candidate",
+                str(error),
+            ) from error
+        return _serialize_evaluation_candidate(registered)
+
+    @app.get(
+        "/v1/evaluations/experiments/{experiment_id}/candidates",
+        response_model=list[EvaluationCandidateResponse],
+        responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+    async def list_evaluation_candidates(
+        experiment_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> list[EvaluationCandidateResponse]:
+        try:
+            candidates = await asyncio.to_thread(
+                get_evaluation_repository(request).list_candidates,
+                owner_id=principal.user_id,
+                experiment_id=experiment_id,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "evaluation_experiment_not_found",
+                "Evaluation experiment not found",
+            ) from None
+        return [_serialize_evaluation_candidate(candidate) for candidate in candidates]
+
+    @app.post(
+        "/v1/evaluations/experiments/{experiment_id}/assignments",
+        response_model=EvaluationAssignmentResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def create_evaluation_assignment(
+        experiment_id: str,
+        body: CreateEvaluationAssignmentRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> EvaluationAssignmentResponse:
+        service = get_evaluation_service(request)
+        try:
+            assignment = await asyncio.to_thread(
+                service.create_assignment,
+                owner_id=principal.user_id,
+                assignment_id=body.assignment_id,
+                experiment_id=experiment_id,
+                pair_id=body.pair_id,
+                case_id=body.case_id,
+                reviewer_id=body.reviewer_id,
+                first_candidate_id=body.first_candidate_id,
+                second_candidate_id=body.second_candidate_id,
+                created_at=time.time(),
+            )
+        except ImmutableEvaluationConflictError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "evaluation_assignment_conflict",
+                "Reviewer already has a different assignment for this pair",
+            ) from error
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "evaluation_candidate_not_found",
+                "Evaluation candidate not found",
+            ) from None
+        except (EvaluationPolicyError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_evaluation_assignment",
+                str(error),
+            ) from error
+        payload = assignment.public_payload()
+        return EvaluationAssignmentResponse(
+            assignment_id=assignment.assignment_id,
+            experiment_id=assignment.experiment_id,
+            case_id=assignment.case_id,
+            samples=cast(list[str], payload["samples"]),
+            completed=False,
+        )
+
+    @app.get(
+        "/v1/evaluations/assignments/{assignment_id}",
+        response_model=EvaluationAssignmentResponse,
+        responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+    async def get_evaluation_assignment(
+        assignment_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+        reviewer_id: Annotated[str, Query(min_length=3, max_length=128)],
+    ) -> EvaluationAssignmentResponse:
+        try:
+            payload = await asyncio.to_thread(
+                get_evaluation_service(request).get_blind_assignment,
+                owner_id=principal.user_id,
+                assignment_id=assignment_id,
+                reviewer_id=reviewer_id,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "evaluation_assignment_not_found",
+                "Evaluation assignment not found",
+            ) from None
+        return EvaluationAssignmentResponse(
+            assignment_id=cast(str, payload["assignment_id"]),
+            experiment_id=cast(str, payload["experiment_id"]),
+            case_id=cast(str, payload["case_id"]),
+            samples=cast(list[str], payload["samples"]),
+            completed=cast(bool, payload["completed"]),
+        )
+
+    @app.get(
+        "/v1/evaluations/assignments/{assignment_id}/samples/{sample}",
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
+        },
+    )
+    async def download_evaluation_sample(
+        assignment_id: str,
+        sample: str,
+        request: Request,
+        principal: PrincipalDependency,
+        reviewer_id: Annotated[str, Query(min_length=3, max_length=128)],
+    ) -> Response:
+        try:
+            candidate = await asyncio.to_thread(
+                get_evaluation_service(request).resolve_blind_sample,
+                owner_id=principal.user_id,
+                assignment_id=assignment_id,
+                reviewer_id=reviewer_id,
+                sample=sample,
+            )
+            download = await asyncio.to_thread(
+                get_artifact_reader().read_for_owner,
+                owner_id=principal.user_id,
+                artifact_id=ArtifactId(candidate.audio_artifact_id),
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "evaluation_sample_not_found",
+                "Evaluation sample not found",
+            ) from None
+        except EvaluationPolicyError as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_evaluation_sample",
+                str(error),
+            ) from error
+        except Exception as error:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "evaluation_sample_unavailable",
+                "Evaluation sample is temporarily unavailable",
+            ) from error
+        if download.sha256 != candidate.audio_sha256:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "evaluation_sample_corrupt",
+                "Evaluation sample checksum does not match registered evidence",
+            )
+        return Response(
+            content=download.content,
+            media_type=download.media_type,
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.post(
+        "/v1/evaluations/assignments/{assignment_id}/rating",
+        response_model=EvaluationRatingResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def submit_evaluation_rating(
+        assignment_id: str,
+        body: SubmitEvaluationRatingRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> EvaluationRatingResponse:
+        try:
+            rating = PairwiseRating(
+                rating_id=body.rating_id,
+                assignment_id=assignment_id,
+                reviewer_id=body.reviewer_id,
+                source=RatingSource(body.source),
+                reviewer_region=body.reviewer_region,
+                consented=body.consented,
+                preference=PairwisePreference(body.preference),
+                sample_a_scores=RubricScores(**body.sample_a_scores.model_dump()),
+                sample_b_scores=RubricScores(**body.sample_b_scores.model_dump()),
+                note=body.note,
+                submitted_at=time.time(),
+            )
+            submitted = await asyncio.to_thread(
+                get_evaluation_service(request).submit_rating,
+                owner_id=principal.user_id,
+                rating=rating,
+            )
+        except ImmutableEvaluationConflictError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "evaluation_rating_conflict",
+                "Assignment already has a final rating",
+            ) from error
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "evaluation_assignment_not_found",
+                "Evaluation assignment not found",
+            ) from None
+        except (EvaluationPolicyError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_evaluation_rating",
+                str(error),
+            ) from error
+        get_evaluation_telemetry(request).record(
+            "rating_submitted",
+            {
+                "native_declared": submitted.source is RatingSource.NATIVE_HUMAN,
+                "note_supplied": submitted.note is not None,
+            },
+        )
+        return EvaluationRatingResponse(
+            rating_id=submitted.rating_id,
+            assignment_id=submitted.assignment_id,
+            source=submitted.source.value,
+            submitted_at=submitted.submitted_at,
+            claim_eligible=submitted.claim_eligible,
+        )
+
+    @app.post(
+        "/v1/evaluations/experiments/{experiment_id}/reports",
+        response_model=EvaluationReportResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def create_evaluation_report(
+        experiment_id: str,
+        body: CreateEvaluationReportRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> EvaluationReportResponse:
+        try:
+            report = await asyncio.to_thread(
+                get_evaluation_service(request).publish_report,
+                owner_id=principal.user_id,
+                experiment_id=experiment_id,
+                report_id=body.report_id,
+                created_at=time.time(),
+            )
+        except ImmutableEvaluationConflictError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "evaluation_report_conflict",
+                "Evaluation report ID is already bound to different evidence",
+            ) from error
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "evaluation_experiment_not_found",
+                "Evaluation experiment not found",
+            ) from None
+        except (EvaluationPolicyError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_evaluation_report",
+                str(error),
+            ) from error
+        get_evaluation_telemetry(request).record(
+            "report_generated",
+            {
+                "eligible_native_ratings": int(
+                    cast(int, report.payload["eligible_native_rating_count"])
+                ),
+                "excluded_ratings": int(cast(int, report.payload["excluded_rating_count"])),
+                "claim_eligible": bool(cast(bool, report.payload["claim_eligible"])),
+            },
+        )
+        return _serialize_evaluation_report(report)
+
+    @app.get(
+        "/v1/evaluations/experiments/{experiment_id}/reports",
+        response_model=list[EvaluationReportResponse],
+        responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+    async def list_evaluation_reports(
+        experiment_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> list[EvaluationReportResponse]:
+        try:
+            reports = await asyncio.to_thread(
+                get_evaluation_repository(request).list_reports,
+                owner_id=principal.user_id,
+                experiment_id=experiment_id,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "evaluation_experiment_not_found",
+                "Evaluation experiment not found",
+            ) from None
+        return [_serialize_evaluation_report(report) for report in reports]
 
     @app.post(
         "/v1/projects",

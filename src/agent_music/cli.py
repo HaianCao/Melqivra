@@ -51,6 +51,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Restore one service archive into empty PostgreSQL/S3 targets",
     )
     restore.add_argument("--input", required=True, type=Path)
+    evaluation = subparsers.add_parser(
+        "evaluation",
+        help="Manage immutable benchmark and blinded evaluation evidence",
+    )
+    from agent_music.evaluation_cli import configure_evaluation_parser
+
+    configure_evaluation_parser(evaluation)
     return parser
 
 
@@ -75,6 +82,7 @@ async def _doctor(settings: HarnessSettings) -> int:
     print(f"api_sse_poll_seconds={settings.api_sse_poll_seconds}")
     print(f"api_sse_keepalive_seconds={settings.api_sse_keepalive_seconds}")
     print(f"api_sse_batch_size={settings.api_sse_batch_size}")
+    print(f"evaluation_telemetry_enabled={settings.evaluation_telemetry_enabled}")
     print(f"planner_configured={bool(settings.planner_base_url)}")
     if settings.planner_model:
         print(f"planner_model={settings.planner_model}")
@@ -299,6 +307,10 @@ def main() -> None:
         raise SystemExit(_backup_service(settings, output=args.output))
     if args.command == "restore-service":
         raise SystemExit(_restore_service(settings, input_directory=args.input))
+    if args.command == "evaluation":
+        from agent_music.evaluation_cli import run_evaluation_command
+
+        raise SystemExit(run_evaluation_command(settings, args))
     raise SystemExit(asyncio.run(_doctor(settings)))
 
 

@@ -84,6 +84,7 @@ class HarnessSettingsTests(unittest.TestCase):
             "API_SSE_POLL_SECONDS": "0.5",
             "API_SSE_KEEPALIVE_SECONDS": "12",
             "API_SSE_BATCH_SIZE": "40",
+            "EVALUATION_TELEMETRY_ENABLED": "true",
             "PLANNER_BASE_URL": "https://planner.example.test/v1",
             "PLANNER_API_KEY": "planner-secret-value",
             "PLANNER_MODEL": "planner-model-pin",
@@ -145,6 +146,7 @@ class HarnessSettingsTests(unittest.TestCase):
         self.assertEqual(0.5, settings.api_sse_poll_seconds)
         self.assertEqual(12.0, settings.api_sse_keepalive_seconds)
         self.assertEqual(40, settings.api_sse_batch_size)
+        self.assertTrue(settings.evaluation_telemetry_enabled)
         self.assertEqual("https://planner.example.test/v1", settings.planner_base_url)
         self.assertEqual("planner-secret-value", settings.planner_api_key)
         self.assertEqual("planner-model-pin", settings.planner_model)

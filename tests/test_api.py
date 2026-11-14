@@ -45,6 +45,11 @@ from agent_music.domain import (
     UserId,
     to_json_object,
 )
+from agent_music.evaluation_repository import SqliteEvaluationRepository
+from agent_music.evaluation_telemetry import (
+    PrivacyControlledEvaluationTelemetry,
+    SqliteEvaluationTelemetrySink,
+)
 from agent_music.job_store import SqliteJobStore
 from agent_music.object_store import ObjectIntegrityError
 from agent_music.observability import InMemoryServiceTelemetry
@@ -113,6 +118,11 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.project_repository = SqliteProjectRepository(project_database)
         self.chat_repository = SqliteChatRepository(project_database)
         self.approval_repository = SqliteApprovalRepository(project_database)
+        self.evaluation_repository = SqliteEvaluationRepository(project_database)
+        self.evaluation_telemetry = PrivacyControlledEvaluationTelemetry(
+            SqliteEvaluationTelemetrySink(project_database),
+            enabled=False,
+        )
         await self.harness.start()
         app = create_app(
             self.settings,
@@ -121,6 +131,8 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             chat_repository=self.chat_repository,
             chat_executor=_ApiChatExecutor(),
             approval_repository=self.approval_repository,
+            evaluation_repository=self.evaluation_repository,
+            evaluation_product_telemetry=self.evaluation_telemetry,
         )
         app.state.harness = self.harness
         self.client = httpx.AsyncClient(
@@ -131,6 +143,8 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.client.aclose()
         await self.harness.close()
+        self.evaluation_telemetry.close()
+        self.evaluation_repository.close()
         self.approval_repository.close()
         self.chat_repository.close()
         self.project_repository.close()
@@ -574,6 +588,203 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(400, invalid.status_code, invalid.text)
         self.assertEqual("invalid_cursor", invalid.json()["error"]["code"])
+
+    async def test_blind_evaluation_api_keeps_synthetic_ratings_out_of_native_claims(
+        self,
+    ) -> None:
+        cast(FakeRunner, self.harness.runner)._job_seconds = 0.01
+        project_id = self._create_fake_generation_project()
+        headers = self._headers("alice")
+        benchmark = await self.client.get("/v1/evaluations/benchmark", headers=headers)
+        self.assertEqual(200, benchmark.status_code, benchmark.text)
+        self.assertEqual(216, benchmark.json()["coverage"]["case_count"])
+
+        experiment = await self.client.post(
+            "/v1/evaluations/experiments",
+            headers=headers,
+            json={
+                "experiment_id": "exp_api_eval",
+                "dataset_id": benchmark.json()["dataset_id"],
+                "dataset_checksum": benchmark.json()["checksum"],
+                "subset": "evaluation",
+                "arms": ["focused_repair", "regenerate_all"],
+                "hypothesis": "Focused repair preserves context.",
+                "primary_outcome": "overall_preference",
+                "population": "consenting adult native Vietnamese speakers",
+                "confidence_level": 0.95,
+                "minimum_native_ratings_per_pair": 3,
+                "random_seed": 10,
+            },
+        )
+        self.assertEqual(201, experiment.status_code, experiment.text)
+
+        overview = await self.client.get(
+            f"/v1/projects/{project_id}/generation",
+            headers=headers,
+        )
+        candidate = next(
+            item for item in overview.json()["candidates"] if item["backend_id"] == "fake_studio"
+        )
+        exact = {
+            "backend_id": candidate["backend_id"],
+            "request_checksum": candidate["request_checksum"],
+        }
+        proposed = await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals",
+            headers=headers,
+            json=exact,
+        )
+        approval_id = proposed.json()["approval_id"]
+        await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals/{approval_id}/decision",
+            headers=headers,
+            json={**exact, "approved": True},
+        )
+        submitted = await self.client.post(
+            f"/v1/projects/{project_id}/generation/jobs",
+            headers=headers,
+            json={**exact, "approval_id": approval_id},
+        )
+        for _ in range(300):
+            current = await self.client.get(
+                f"/v1/gpu/jobs/{submitted.json()['id']}",
+                headers=headers,
+            )
+            if current.json()["state"] == "succeeded":
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual("succeeded", current.json()["state"])
+        takes = (
+            await self.client.get(
+                f"/v1/projects/{project_id}/takes?limit=2",
+                headers=headers,
+            )
+        ).json()["items"]
+
+        registered: list[dict[str, object]] = []
+        for take, arm, candidate_id in zip(
+            takes,
+            ("focused_repair", "regenerate_all"),
+            ("candidate_api_focus", "candidate_api_regenerate"),
+            strict=True,
+        ):
+            response = await self.client.post(
+                "/v1/evaluations/experiments/exp_api_eval/candidates",
+                headers=headers,
+                json={
+                    "candidate_id": candidate_id,
+                    "case_id": "s10_vi_097",
+                    "arm": arm,
+                    "project_id": str(project_id),
+                    "take_id": take["id"],
+                },
+            )
+            self.assertEqual(201, response.status_code, response.text)
+            registered.append(response.json())
+
+        assignment = await self.client.post(
+            "/v1/evaluations/experiments/exp_api_eval/assignments",
+            headers=headers,
+            json={
+                "assignment_id": "assignment_api_eval",
+                "pair_id": "pair_api_eval",
+                "case_id": "s10_vi_097",
+                "reviewer_id": "reviewer_api_eval",
+                "first_candidate_id": registered[0]["candidate_id"],
+                "second_candidate_id": registered[1]["candidate_id"],
+            },
+        )
+        self.assertEqual(201, assignment.status_code, assignment.text)
+        self.assertNotIn("candidate_api", assignment.text)
+        self.assertEqual(["sample_a", "sample_b"], assignment.json()["samples"])
+
+        first_audio = await self.client.get(
+            "/v1/evaluations/assignments/assignment_api_eval/samples/sample_a",
+            headers=headers,
+            params={"reviewer_id": "reviewer_api_eval"},
+        )
+        second_audio = await self.client.get(
+            "/v1/evaluations/assignments/assignment_api_eval/samples/sample_b",
+            headers=headers,
+            params={"reviewer_id": "reviewer_api_eval"},
+        )
+        self.assertEqual(200, first_audio.status_code, first_audio.text)
+        self.assertEqual(200, second_audio.status_code, second_audio.text)
+        self.assertNotEqual(first_audio.content, second_audio.content)
+
+        score = {
+            "intelligibility": 4,
+            "tone": 4,
+            "phrasing": 4,
+            "singability": 4,
+            "structure": 4,
+        }
+        invalid_rating = await self.client.post(
+            "/v1/evaluations/assignments/assignment_api_eval/rating",
+            headers=headers,
+            json={
+                "rating_id": "rating_api_invalid",
+                "reviewer_id": "reviewer_api_eval",
+                "source": "invented_source",
+                "reviewer_region": None,
+                "consented": True,
+                "preference": "invented_preference",
+                "sample_a_scores": score,
+                "sample_b_scores": score,
+                "note": None,
+            },
+        )
+        self.assertEqual(422, invalid_rating.status_code, invalid_rating.text)
+        self.assertEqual("invalid_evaluation_rating", invalid_rating.json()["error"]["code"])
+        rating = await self.client.post(
+            "/v1/evaluations/assignments/assignment_api_eval/rating",
+            headers=headers,
+            json={
+                "rating_id": "rating_api_eval",
+                "reviewer_id": "reviewer_api_eval",
+                "source": "synthetic",
+                "reviewer_region": None,
+                "consented": True,
+                "preference": "sample_a",
+                "sample_a_scores": score,
+                "sample_b_scores": score,
+                "note": None,
+            },
+        )
+        self.assertEqual(201, rating.status_code, rating.text)
+        self.assertFalse(rating.json()["claim_eligible"])
+        duplicate = await self.client.post(
+            "/v1/evaluations/assignments/assignment_api_eval/rating",
+            headers=headers,
+            json={
+                "rating_id": "rating_api_other",
+                "reviewer_id": "reviewer_api_eval",
+                "source": "synthetic",
+                "reviewer_region": None,
+                "consented": True,
+                "preference": "tie",
+                "sample_a_scores": score,
+                "sample_b_scores": score,
+                "note": None,
+            },
+        )
+        self.assertEqual(409, duplicate.status_code, duplicate.text)
+
+        report = await self.client.post(
+            "/v1/evaluations/experiments/exp_api_eval/reports",
+            headers=headers,
+            json={"report_id": "report_api_eval"},
+        )
+        self.assertEqual(201, report.status_code, report.text)
+        self.assertFalse(report.json()["payload"]["claim_eligible"])
+        self.assertEqual(0, report.json()["payload"]["eligible_native_rating_count"])
+        self.assertIn("no Vietnamese quality claim", report.json()["markdown"])
+
+        hidden = await self.client.get(
+            "/v1/evaluations/experiments/exp_api_eval",
+            headers=self._headers("bob"),
+        )
+        self.assertEqual(404, hidden.status_code, hidden.text)
 
     async def test_focused_iteration_requires_exact_approval_and_recovers_cancel(self) -> None:
         cast(FakeRunner, self.harness.runner)._job_seconds = 0.01
