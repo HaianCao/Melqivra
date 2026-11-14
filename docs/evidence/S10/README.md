@@ -130,3 +130,33 @@ preregistered population, followed by a report that states population, sample
 size, agreement, effect intervals, failure modes, and the thresholds inherited
 by S13. The current synthetic report deliberately records zero eligible native
 ratings and `claim_eligible=false`.
+
+## Post-baseline planner and chat-shell maintenance
+
+A local configured OpenAI-compatible planner exposed a real transport
+compatibility defect after the engineering baseline: the selected NVIDIA route
+advertised function calling but rejected dotted domain names such as
+`project.read`. The planner client now maps domain tool names to provider-safe
+ASCII names only at the HTTP boundary and reverses the mapping before allowlist,
+authorization, replay, and audit processing. Internal tool authority and audit
+names remain unchanged. A regression covers schemas, prior assistant tool calls,
+tool-result messages, and decoded calls.
+
+Three bounded content-free compatibility probes were sent through the configured
+planner endpoint while diagnosing this defect: a minimal safe-name probe passed,
+the complete pre-fix Melqivra schema reproduced HTTP 400 with the invalid-name
+reason, and the complete post-fix schema returned HTTP 200 with no tool call. No
+creative project data, credential, GPU job, or music-generation request was sent.
+
+The Conversation view now uses a viewport-bound application shell. Its composer
+remains visible while only the durable chat history scrolls; project navigation
+and authority panels do not force document scrolling. Real Chrome measurements
+passed at 1440 x 1000 and 390 x 844: document and body scroll heights exactly
+matched the viewport, the chat pane reported `overflow: auto`, and the composer
+remained inside the viewport at both sizes.
+
+The complete maintenance gate discovers 384 tests: 339 pass and 45 expected
+infrastructure tests skip. Ruff and strict mypy pass on 115 source files,
+critical scheduler/job-store coverage remains 87%, wheel/sdist and dependency
+audits pass, and the web gate passes 14 component/contract tests plus typecheck
+and production build with zero high-severity npm vulnerabilities.
