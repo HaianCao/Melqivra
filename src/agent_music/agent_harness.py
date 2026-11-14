@@ -421,6 +421,17 @@ class HarnessLimits:
     max_repeated_failures: int = 2
 
 
+_PROPOSAL_EDIT_TOOLS = {
+    "creative.brief.propose": "brief.edit",
+    "creative.blueprint.propose": "blueprint.edit",
+    "creative.lyrics.generate": "lyrics.edit",
+    "creative.lyrics.continue": "lyrics.edit",
+    "creative.lyrics.restructure": "lyrics.edit",
+    "creative.lyrics.rewrite": "lyrics.edit",
+    "creative.plan.compile": "generation_plan.edit",
+}
+
+
 class AgentHarness:
     """Execute bounded planner turns without granting infrastructure authority."""
 
@@ -462,6 +473,7 @@ class AgentHarness:
         started = time.monotonic()
         tool_count = 0
         failures: dict[tuple[str, str], int] = {}
+        pending_edits: dict[str, str] = {}
         for _ in range(self._limits.max_turns):
             self._check_cancelled(is_cancelled)
             if time.monotonic() - started > self._limits.max_seconds:
@@ -470,6 +482,19 @@ class AgentHarness:
                 raise PlannerError("Agent token limit exceeded")
             reply = self._planner.complete(conversation, self._registry.schemas())
             if not reply.tool_calls:
+                if pending_edits:
+                    required = ", ".join(sorted(pending_edits))
+                    conversation.append(Message(Role.ASSISTANT, reply.text))
+                    conversation.append(
+                        Message(
+                            Role.SYSTEM,
+                            "A validated creative proposal is still not a durable project "
+                            f"revision. Call {required} with the returned payload and exact "
+                            "working parent before answering. Do not claim the proposal was "
+                            "saved or accepted.",
+                        )
+                    )
+                    continue
                 yield AgentEvent(
                     EventKind.TEXT,
                     {"text": reply.text, "finish_reason": reply.finish_reason},
@@ -515,8 +540,13 @@ class AgentHarness:
                 conversation.append(
                     Message(Role.TOOL, json.dumps(result, ensure_ascii=False), call.name, call.id)
                 )
+                required_edit = _PROPOSAL_EDIT_TOOLS.get(call.name)
+                if required_edit is not None:
+                    pending_edits[required_edit] = call.name
                 revision_id = result.get("revision_id")
                 creates_revision = call.name.endswith(".edit") or call.name == "revision.restore"
+                if creates_revision and isinstance(revision_id, str):
+                    pending_edits.pop(call.name, None)
                 event_kind = (
                     EventKind.DIFF
                     if creates_revision and isinstance(revision_id, str)

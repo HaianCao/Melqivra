@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 
-import App from "./App";
+import App, { chatReplayPollMilliseconds } from "./App";
 import type {
   ChatEvent,
   DocumentState,
@@ -294,6 +294,10 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
               "- Review the exact diff.",
               "- Keep the accepted revision authoritative.",
               "",
+              "| Document | Status |",
+              "| --- | --- |",
+              "| Brief | Ready |",
+              "",
               "`revision_contract_abcdefghijklmnopqrstuvwxyz0123456789`",
               "",
               "<script>alert('unsafe')</script>",
@@ -368,6 +372,8 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   expect(
     screen.getByText("Keep the accepted revision authoritative.", { selector: "li" }),
   ).not.toBeNull();
+  expect(screen.getByRole("columnheader", { name: "Document" })).not.toBeNull();
+  expect(screen.getByRole("cell", { name: "Ready" })).not.toBeNull();
   expect(container.querySelector("script")).toBeNull();
   const sendCall = fetchMock.mock.calls[4];
   expect(sendCall?.[0]).toBe("/v1/projects/prj_one/chat/messages");
@@ -410,8 +416,14 @@ it("coalesces durable response deltas and replaces them with the final reply", a
         conversation: activeConversation,
         items: [
           chatEvent(1, "user_message", { text: "Stream the response." }),
-          chatEvent(2, "text_delta", { text: "A durable ", stream_id: "turn_stream" }),
-          chatEvent(3, "text_delta", { text: "partial reply", stream_id: "turn_stream" }),
+          {
+            ...chatEvent(2, "text_delta", { text: "A durable ", stream_id: "turn_stream" }),
+            turn_id: "turn_stream",
+          },
+          {
+            ...chatEvent(3, "text_delta", { text: "partial reply", stream_id: "turn_stream" }),
+            turn_id: "turn_stream",
+          },
         ],
         next_cursor: null,
       }),
@@ -446,6 +458,17 @@ it("coalesces durable response deltas and replaces them with the final reply", a
   await waitFor(() =>
     expect(screen.queryByLabelText("Melqivra streaming message")).toBeNull(),
   );
+});
+
+it("polls slowly during planner work and accelerates only for active text deltas", () => {
+  const proposal = chatEvent(2, "proposal", { tool_name: "brief.edit" });
+  const activeDelta = chatEvent(3, "text_delta", { text: "One ", stream_id: "turn_agent" });
+  const otherTurnDelta = { ...activeDelta, turn_id: "turn_other" };
+
+  expect(chatReplayPollMilliseconds(null, [])).toBeNull();
+  expect(chatReplayPollMilliseconds("turn_agent", [proposal])).toBe(1000);
+  expect(chatReplayPollMilliseconds("turn_agent", [proposal, otherTurnDelta])).toBe(1000);
+  expect(chatReplayPollMilliseconds("turn_agent", [proposal, activeDelta])).toBe(150);
 });
 
 it("approves an exact generation contract and recovers failed queue state", async () => {

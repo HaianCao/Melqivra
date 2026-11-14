@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Protocol
@@ -82,21 +83,21 @@ class ChatService:
         executor: ChatExecutor | None = None,
         *,
         lease_seconds: float = 300.0,
-        stream_chunk_chars: int = 80,
-        stream_max_chunks: int = 24,
-        stream_interval_seconds: float = 0.08,
+        stream_chunk_words: int = 1,
+        stream_max_chunks: int = 60,
+        stream_interval_seconds: float = 0.12,
         sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("Chat lease duration must be positive")
-        if stream_chunk_chars <= 0 or stream_max_chunks <= 0:
+        if stream_chunk_words <= 0 or stream_max_chunks <= 0:
             raise ValueError("Chat response stream bounds must be positive")
         if not math.isfinite(stream_interval_seconds) or stream_interval_seconds < 0:
             raise ValueError("Chat response stream interval cannot be negative")
         self._repository = repository
         self._executor = executor or UnavailableChatExecutor()
         self._lease_seconds = lease_seconds
-        self._stream_chunk_chars = stream_chunk_chars
+        self._stream_chunk_words = stream_chunk_words
         self._stream_max_chunks = stream_max_chunks
         self._stream_interval_seconds = stream_interval_seconds
         self._sleeper = sleeper
@@ -333,7 +334,7 @@ class ChatService:
 
         chunks = _response_chunks(
             text,
-            target_chars=self._stream_chunk_chars,
+            target_words=self._stream_chunk_words,
             max_chunks=self._stream_max_chunks,
         )
         for index, chunk in enumerate(chunks, start=1):
@@ -364,6 +365,10 @@ class ChatService:
         )
 
 
-def _response_chunks(text: str, *, target_chars: int, max_chunks: int) -> tuple[str, ...]:
-    chunk_chars = max(target_chars, math.ceil(len(text) / max_chunks))
-    return tuple(text[index : index + chunk_chars] for index in range(0, len(text), chunk_chars))
+def _response_chunks(text: str, *, target_words: int, max_chunks: int) -> tuple[str, ...]:
+    word_units = tuple(re.findall(r"\S+\s*|\s+", text))
+    words_per_chunk = max(target_words, math.ceil(len(word_units) / max_chunks))
+    return tuple(
+        "".join(word_units[index : index + words_per_chunk])
+        for index in range(0, len(word_units), words_per_chunk)
+    )

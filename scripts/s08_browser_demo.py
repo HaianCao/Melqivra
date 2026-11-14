@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
@@ -184,6 +185,7 @@ def build_demo_app(state_root: Path) -> FastAPI:
         fake_job_seconds=0.02,
         scheduler_poll_seconds=0.01,
         idle_timeout_seconds=30.0,
+        api_rate_limit_requests=int(os.getenv("API_RATE_LIMIT_REQUESTS", "1000")),
     )
     settings.validate()
     settings.ensure_directories()

@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 import { ApiError, studioApi } from "./api";
 import { diffJson } from "./diff";
@@ -680,7 +681,9 @@ function ChatEventCard({
         </div>
         {event.event_type === "text" || streaming ? (
           <div className="chat-markdown">
-            <Markdown skipHtml>{chatValue(event, "text", "No text was returned.")}</Markdown>
+            <Markdown remarkPlugins={[remarkGfm]} skipHtml>
+              {chatValue(event, "text", "No text was returned.")}
+            </Markdown>
           </div>
         ) : (
           <p className="chat-plain-text">{chatValue(event, "text", "No text was returned.")}</p>
@@ -782,6 +785,17 @@ function resizeChatComposer(textarea: HTMLTextAreaElement): void {
   textarea.style.overflowY = contentHeight > maximumHeight + 1 ? "auto" : "hidden";
 }
 
+export function chatReplayPollMilliseconds(
+  activeTurnId: string | null,
+  events: readonly ChatEvent[],
+): number | null {
+  if (activeTurnId === null) return null;
+  const receivingText = events.some(
+    (event) => event.turn_id === activeTurnId && event.event_type === "text_delta",
+  );
+  return receivingText ? 150 : 1000;
+}
+
 function ChatStudio({
   project,
   announce,
@@ -872,12 +886,16 @@ function ChatStudio({
   }, [project.id]);
 
   useEffect(() => {
-    if (conversation?.active_turn_id === null || conversation === null) return;
+    const pollMilliseconds = chatReplayPollMilliseconds(
+      conversation?.active_turn_id ?? null,
+      events,
+    );
+    if (pollMilliseconds === null) return;
     const timer = window.setInterval(() => {
       void replay(cursor.current).catch(() => undefined);
-    }, 100);
+    }, pollMilliseconds);
     return () => window.clearInterval(timer);
-  }, [conversation?.active_turn_id, project.id]);
+  }, [conversation?.active_turn_id, events, project.id]);
 
   useEffect(() => {
     if (typeof endMarker.current?.scrollIntoView === "function") {

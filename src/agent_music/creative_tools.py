@@ -182,7 +182,10 @@ class CreativeToolService:
         self._register(
             registry,
             "creative.plan.compile",
-            "Compile a capability-aware take strategy.",
+            (
+                "Compile a capability-aware take strategy proposal. This does not save a "
+                "revision; call generation_plan.edit with the returned plan to persist it."
+            ),
             compile_properties,
             compile_required,
             self._compile,
@@ -346,6 +349,8 @@ class CreativeToolService:
             "plan": to_json_object(compiled.plan),
             "variations": [to_json_object(item) for item in compiled.variations],
             "warnings": [to_json_object(item) for item in compiled.warnings],
+            "saved": False,
+            "required_edit_tool": "generation_plan.edit",
         }
 
     def _review(self, context: ToolContext, arguments: JsonObject) -> JsonObject:

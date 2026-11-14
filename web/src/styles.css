@@ -893,6 +893,28 @@ select {
   background: #0d0c0b;
 }
 
+.chat-markdown table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin: 0 0 0.75rem;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.chat-markdown th,
+.chat-markdown td {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.chat-markdown th {
+  background: #201f1d;
+  color: var(--ink);
+}
+
 .chat-card {
   width: 100%;
   max-width: 46rem;

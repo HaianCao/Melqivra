@@ -11,13 +11,15 @@
     "test:e2e:s08": "node e2e/s08-cli.mjs",
     "test:e2e:s09": "node e2e/s08-cli.mjs --stage=s09",
     "test:e2e:s10": "node e2e/s08-cli.mjs --stage=s10",
+    "test:e2e:s10:real-chat": "node e2e/s10-real-chat.mjs",
     "check": "npm run typecheck && npm run test && npm run build",
     "audit": "npm audit --audit-level=high"
   },
   "dependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-markdown": "10.1.0"
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@testing-library/react": "16.3.3",

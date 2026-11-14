@@ -36,6 +36,25 @@ class _Planner:
         return PlannerReply("done")
 
 
+class _PersistencePlanner:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.messages: list[tuple[Message, ...]] = []
+
+    def complete(self, messages: object, tools: object) -> PlannerReply:
+        del tools
+        self.calls += 1
+        assert isinstance(messages, list)
+        self.messages.append(tuple(messages))
+        if self.calls == 1:
+            return PlannerReply("", (ToolCall("compile", "creative.plan.compile", {}),))
+        if self.calls == 2:
+            return PlannerReply("The generation plan was saved.")
+        if self.calls == 3:
+            return PlannerReply("", (ToolCall("edit", "generation_plan.edit", {}),))
+        return PlannerReply("The generation plan revision is ready for review.")
+
+
 class AgentHarnessTests(unittest.TestCase):
     def setUp(self) -> None:
         self.context = ToolContext(UserId("usr_alice"), ProjectId("prj_song"), "agent")
@@ -64,6 +83,49 @@ class AgentHarnessTests(unittest.TestCase):
         self.assertEqual(1, self.invocations)
         self.assertEqual("success", self.registry.audit_events[0].outcome)
         self.assertFalse(hasattr(self.registry.audit_events[0], "arguments"))
+
+    def test_agent_cannot_claim_an_uncommitted_creative_proposal_is_saved(self) -> None:
+        registry = ToolRegistry()
+        invocations: list[str] = []
+
+        def compile_plan(context: ToolContext, arguments: dict[str, object]) -> dict[str, object]:
+            del context, arguments
+            invocations.append("creative.plan.compile")
+            return {"plan": {"id": "doc_plan"}, "saved": False}
+
+        def edit_plan(context: ToolContext, arguments: dict[str, object]) -> dict[str, object]:
+            del context, arguments
+            invocations.append("generation_plan.edit")
+            return {"revision_id": "rev_plan", "document_type": "generation_plan"}
+
+        for name, handler in (
+            ("creative.plan.compile", compile_plan),
+            ("generation_plan.edit", edit_plan),
+        ):
+            registry.register(
+                ToolDefinition(
+                    name,
+                    name,
+                    {"type": "object"},
+                    handler,
+                    lambda context, arguments: True,
+                )
+            )
+        planner = _PersistencePlanner()
+
+        result = AgentHarness(planner, registry).run(
+            self.context,
+            [Message(Role.USER, "Compile and save the plan")],
+        )
+
+        self.assertEqual("The generation plan revision is ready for review.", result.text)
+        self.assertEqual(
+            ["creative.plan.compile", "generation_plan.edit"],
+            invocations,
+        )
+        self.assertEqual(4, planner.calls)
+        self.assertIn("generation_plan.edit", planner.messages[2][-1].content)
+        self.assertIn("Do not claim", planner.messages[2][-1].content)
 
     def test_duplicate_call_is_idempotent_and_unknown_is_rejected(self) -> None:
         call = ToolCall("same", "lyrics.edit", {"text": "one"})

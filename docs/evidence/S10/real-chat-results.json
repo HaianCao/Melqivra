@@ -1,0 +1,289 @@
+{
+  "schema_version": 1,
+  "run_date": "2026-11-15",
+  "scope": "configured planner through the real web conversation UI",
+  "authorization": "user explicitly requested real multi-turn planner conversations",
+  "environment": {
+    "browser": "Google Chrome 157 via Playwright",
+    "viewport": {
+      "width": 1440,
+      "height": 1000
+    },
+    "provider_activity": "planner_only",
+    "gpu_or_audio_generation_activity": false,
+    "browser_errors": []
+  },
+  "initial_run": {
+    "status": "completed_with_one_persistence_defect_found",
+    "turn_count": 10,
+    "languages": [
+      "vi",
+      "en"
+    ],
+    "turns": [
+      {
+        "id": "vi_brief",
+        "language": "vi",
+        "latency_ms": 43552,
+        "streamed_state_count": 48,
+        "response_sha256": "f3e9aff0756293de0b9003178b4866f6a96d48b67dbac1cdc99d3aa4c813081e",
+        "response_characters": 1099,
+        "markdown_tables": 0,
+        "markdown_headings": 0,
+        "markdown_lists": 1,
+        "cards": {
+          "proposal": 3,
+          "diff": 1,
+          "warning": 0,
+          "error": 0,
+          "recovery": 0
+        }
+      },
+      {
+        "id": "vi_blueprint_table",
+        "language": "vi",
+        "latency_ms": 48867,
+        "streamed_state_count": 53,
+        "response_sha256": "b34e493cc787c9a332d7c76b0fc760773e1cfc73e69eb98e7be085d009b34ed8",
+        "response_characters": 1152,
+        "markdown_tables": 1,
+        "markdown_headings": 1,
+        "markdown_lists": 0,
+        "cards": {
+          "proposal": 4,
+          "diff": 1,
+          "warning": 0,
+          "error": 0,
+          "recovery": 0
+        }
+      },
+      {
+        "id": "vi_lyrics",
+        "language": "vi",
+        "latency_ms": 79904,
+        "streamed_state_count": 52,
+        "response_sha256": "0bca15fcf230e79cd52a48187672c97e8348ac517005ecb855de3d05e7676450",
+        "response_characters": 1076,
+        "markdown_tables": 1,
+        "markdown_headings": 1,
+        "markdown_lists": 0,
+        "cards": {
+          "proposal": 4,
+          "diff": 1,
+          "warning": 0,
+          "error": 0,
+          "recovery": 0
+        }
+      },
+      {
+        "id": "vi_revision",
+        "language": "vi",
+        "latency_ms": 79027,
+        "streamed_state_count": 53,
+        "response_sha256": "14cabc701b359a7eb89b5a0d02dec242175f39ee3354422a856fd7c1c85f6c4c",
+        "response_characters": 910,
+        "markdown_tables": 1,
+        "markdown_headings": 1,
+        "markdown_lists": 0,
+        "cards": {
+          "proposal": 3,
+          "diff": 1,
+          "warning": 0,
+          "error": 0,
+          "recovery": 0
+        }
+      },
+      {
+        "id": "vi_plan",
+        "language": "vi",
+        "latency_ms": 60256,
+        "streamed_state_count": 56,
+        "response_sha256": "ae1ac66301fb2967f4002aaa29445e744a514f6d09db1c8807e22899b0ff958c",
+        "response_characters": 858,
+        "markdown_tables": 1,
+        "markdown_headings": 1,
+        "markdown_lists": 0,
+        "cards": {
+          "proposal": 5,
+          "diff": 0,
+          "warning": 0,
+          "error": 0,
+          "recovery": 0
+        }
+      },
+      {
+        "id": "en_brief",
+        "language": "en",
+        "latency_ms": 36796,
+        "streamed_state_count": 54,
+        "response_sha256": "cfec366a94af249e5545c4b7c732857e8de89803739a77527050d3b8e33ab007",
+        "response_characters": 1134,
+        "markdown_tables": 0,
+        "markdown_headings": 0,
+        "markdown_lists": 1,
+        "cards": {
+          "proposal": 3,
+          "diff": 1,
+          "warning": 0,
+          "error": 0,
+          "recovery": 0
+        }
+      },
+      {
+        "id": "en_blueprint_table",
+        "language": "en",
+        "latency_ms": 39122,
+        "streamed_state_count": 52,
+        "response_sha256": "8c3d90f6337bd92909127f84cfc27fb59424a054b1ec9d6d9ac6eba3fe56fb36",
+        "response_characters": 371,
+        "markdown_tables": 1,
+        "markdown_headings": 0,
+        "markdown_lists": 0,
+        "cards": {
+          "proposal": 5,
+          "diff": 1,
+          "warning": 1,
+          "error": 0,
+          "recovery": 0
+        }
+      },
+      {
+        "id": "en_lyrics",
+        "language": "en",
+        "latency_ms": 55371,
+        "streamed_state_count": 48,
+        "response_sha256": "734a3523b29b982be24e92f6a8d3dc8bcbf55366901b477f0e49765a7fafe2ae",
+        "response_characters": 1093,
+        "markdown_tables": 0,
+        "markdown_headings": 0,
+        "markdown_lists": 1,
+        "cards": {
+          "proposal": 4,
+          "diff": 1,
+          "warning": 0,
+          "error": 0,
+          "recovery": 0
+        }
+      },
+      {
+        "id": "en_revision",
+        "language": "en",
+        "latency_ms": 53305,
+        "streamed_state_count": 60,
+        "response_sha256": "238479a449d007282008cfcc8961fa64089729cdb480b40cbe3441a6b5ae5875",
+        "response_characters": 947,
+        "markdown_tables": 1,
+        "markdown_headings": 0,
+        "markdown_lists": 0,
+        "cards": {
+          "proposal": 3,
+          "diff": 1,
+          "warning": 0,
+          "error": 0,
+          "recovery": 0
+        }
+      },
+      {
+        "id": "en_plan",
+        "language": "en",
+        "latency_ms": 73029,
+        "streamed_state_count": 51,
+        "response_sha256": "283b3917b3651e1f26c31d5fa9594adeebda82b0efc720052de2119c6c5f889a",
+        "response_characters": 1084,
+        "markdown_tables": 1,
+        "markdown_headings": 0,
+        "markdown_lists": 0,
+        "cards": {
+          "proposal": 6,
+          "diff": 1,
+          "warning": 0,
+          "error": 0,
+          "recovery": 0
+        }
+      }
+    ]
+  },
+  "narrow_revision_preservation": [
+    {
+      "language": "vi",
+      "before_revision_id": "rev_f6c6245b2cfa4128a9ee68bfe7e82d1a",
+      "after_revision_id": "rev_efa7a80aca4d4a1b8f1f50e73956c849",
+      "before_verse_1_sha256": "c9dd69c15bbd12bbb3ba0cf9bc1fd658b84be98a7af74ae7f224fd1c57263dde",
+      "after_verse_1_sha256": "c9dd69c15bbd12bbb3ba0cf9bc1fd658b84be98a7af74ae7f224fd1c57263dde",
+      "exact_match": true
+    },
+    {
+      "language": "en",
+      "before_revision_id": "rev_64ba30694b724197a77c3d8d07d2d4b7",
+      "after_revision_id": "rev_85777a619558402ba0429a2dadbf45c1",
+      "before_verse_1_sha256": "f2d7500fdee1d00531a060ab006020f6202f6404f607e50902eb5e0b96c4b15c",
+      "after_verse_1_sha256": "f2d7500fdee1d00531a060ab006020f6202f6404f607e50902eb5e0b96c4b15c",
+      "exact_match": true
+    }
+  ],
+  "defects_found": [
+    {
+      "id": "agent_streaming_not_perceptible",
+      "status": "fixed",
+      "finding": "Character-sized deltas completed too quickly to be perceived as progressive rendering.",
+      "repair": "Word-aware durable deltas with bounded pacing; every initial real response showed 48 to 60 distinct visible states."
+    },
+    {
+      "id": "gfm_tables_not_rendered",
+      "status": "fixed",
+      "finding": "CommonMark rendering did not include GitHub Flavored Markdown tables.",
+      "repair": "Safe remark-gfm rendering with raw HTML disabled and responsive table overflow."
+    },
+    {
+      "id": "vietnamese_generation_plan_not_persisted",
+      "status": "fixed_and_reverified",
+      "finding": "The planner compiled a Vietnamese plan and claimed completion without calling generation_plan.edit; the initial turn emitted zero diff cards and no generation_plan selection.",
+      "repair": "The harness now keeps premature success text private and requires the matching durable edit tool after every validated creative proposal."
+    },
+    {
+      "id": "active_chat_polling_exhausted_default_quota",
+      "status": "fixed_and_reverified",
+      "finding": "A fixed 100 ms replay loop could exceed the default 120-request/minute quota during long planner and tool execution.",
+      "repair": "Replay polls every 1000 ms before text begins and every 150 ms during bounded text deltas; a real default-quota turn completed with zero 429 responses."
+    },
+    {
+      "id": "english_blueprint_invalid_tool_arguments",
+      "status": "recovered_without_product_failure",
+      "finding": "One English blueprint edit attempt produced private validator feedback, after which the planner corrected the arguments and persisted the revision.",
+      "repair": "No new repair required; this exercised the existing bounded correction path."
+    }
+  ],
+  "post_fix_vietnamese_plan_verification": {
+    "status": "passed",
+    "generation_plan_revision_id": "rev_07ee4206119d49918573ffb0fbfccf16",
+    "selection_persisted": true,
+    "final_response_cited_exact_revision_id": true,
+    "diff_cards_added": 1,
+    "rendered_markdown_tables": 1,
+    "browser_errors": [],
+    "gpu_jobs": 0
+  },
+  "default_quota_streaming_verification": {
+    "status": "passed",
+    "language": "en",
+    "api_rate_limit_requests_per_minute": 120,
+    "streamed_state_count": 30,
+    "rendered_markdown_tables": 1,
+    "diff_cards_added": 0,
+    "gpu_jobs": 0,
+    "response_sha256": "a9e79ba91d7cb6b0214943a45d4d38c029787b8d29551cb671d67b9fe88d80b8",
+    "rate_limited_responses": 0,
+    "browser_errors": []
+  },
+  "privacy": {
+    "generated_response_text_stored": false,
+    "generated_lyrics_stored": false,
+    "response_previews_stored": false,
+    "content_evidence": "hashes and structural counts only"
+  },
+  "claims": {
+    "native_speaker_quality_claim": false,
+    "audio_quality_claim": false,
+    "planner_pipeline_and_browser_behavior_only": true
+  }
+}
