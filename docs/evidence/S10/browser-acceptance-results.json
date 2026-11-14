@@ -1,0 +1,35 @@
+{
+  "status": "passed",
+  "stage": "s10",
+  "browser": "157.0.8103.51",
+  "desktop_viewport": {
+    "width": 1440,
+    "height": 1000
+  },
+  "narrow_viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "keyboard_navigation": "passed",
+  "chat_to_revision_flow": "passed",
+  "exact_approval_and_generation": "passed",
+  "playable_takes": 2,
+  "reload_recovery": "passed",
+  "horizontal_overflow": false,
+  "axe_desktop_passes": 29,
+  "axe_narrow_passes": 29,
+  "axe_violations": 0,
+  "browser_errors": 0,
+  "gpu_or_provider_activity": false,
+  "evaluation": {
+    "benchmark_cases": 216,
+    "experiment_id": "exp_s10_cli_1794657478316",
+    "candidate_count": 2,
+    "blind_assignment_id": "assignment_s10_cli_1794657478316",
+    "blind_audio_samples": 2,
+    "synthetic_rating_count": 1,
+    "eligible_native_rating_count": 0,
+    "claim_eligible": false,
+    "native_speaker_quality_claim": false
+  }
+}

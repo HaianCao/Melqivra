@@ -561,6 +561,7 @@ def _reset_source_database(dsn: str) -> None:
         connection.execute(
             """
             TRUNCATE TABLE
+                evaluation_telemetry_events,
                 evaluation_ratings,
                 evaluation_assignments,
                 evaluation_metrics,
