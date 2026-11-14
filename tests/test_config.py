@@ -84,6 +84,11 @@ class HarnessSettingsTests(unittest.TestCase):
             "API_SSE_POLL_SECONDS": "0.5",
             "API_SSE_KEEPALIVE_SECONDS": "12",
             "API_SSE_BATCH_SIZE": "40",
+            "PLANNER_BASE_URL": "https://planner.example.test/v1",
+            "PLANNER_API_KEY": "planner-secret-value",
+            "PLANNER_MODEL": "planner-model-pin",
+            "PLANNER_TIMEOUT_SECONDS": "18",
+            "PLANNER_MAX_ATTEMPTS": "3",
             "MODAL_CLI_VERSION": "1.6.3",
             "COLAB_CLI_VERSION": "0.8.0",
             "COLAB_REMOTE_CANCEL_ROOT": "/content/agent_music_control",
@@ -140,6 +145,12 @@ class HarnessSettingsTests(unittest.TestCase):
         self.assertEqual(0.5, settings.api_sse_poll_seconds)
         self.assertEqual(12.0, settings.api_sse_keepalive_seconds)
         self.assertEqual(40, settings.api_sse_batch_size)
+        self.assertEqual("https://planner.example.test/v1", settings.planner_base_url)
+        self.assertEqual("planner-secret-value", settings.planner_api_key)
+        self.assertEqual("planner-model-pin", settings.planner_model)
+        self.assertEqual(18.0, settings.planner_timeout_seconds)
+        self.assertEqual(3, settings.planner_max_attempts)
+        self.assertNotIn("planner-secret-value", repr(settings))
         self.assertEqual("1.6.3", settings.modal_cli_version)
         self.assertFalse(settings.colab_mount_drive)
         self.assertEqual("0.8.0", settings.colab_cli_version)
@@ -217,6 +228,15 @@ class HarnessSettingsTests(unittest.TestCase):
             HarnessSettings(api_sse_poll_seconds=2, api_sse_keepalive_seconds=1),
             HarnessSettings(api_sse_batch_size=0),
             HarnessSettings(api_sse_batch_size=101),
+            HarnessSettings(planner_base_url="https://planner.example.test/v1"),
+            HarnessSettings(
+                planner_base_url="http://planner.example.test/v1",
+                planner_api_key="secret",
+                planner_model="model",
+            ),
+            HarnessSettings(planner_timeout_seconds=0),
+            HarnessSettings(planner_max_attempts=0),
+            HarnessSettings(planner_max_attempts=4),
             HarnessSettings(modal_command_timeout_seconds=0),
             HarnessSettings(modal_cli_version=""),
             HarnessSettings(modal_app_name="Invalid_Name"),

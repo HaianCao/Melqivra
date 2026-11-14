@@ -75,6 +75,9 @@ async def _doctor(settings: HarnessSettings) -> int:
     print(f"api_sse_poll_seconds={settings.api_sse_poll_seconds}")
     print(f"api_sse_keepalive_seconds={settings.api_sse_keepalive_seconds}")
     print(f"api_sse_batch_size={settings.api_sse_batch_size}")
+    print(f"planner_configured={bool(settings.planner_base_url)}")
+    if settings.planner_model:
+        print(f"planner_model={settings.planner_model}")
     print(f"artifact_pending_timeout_seconds={settings.artifact_pending_timeout_seconds}")
     print(f"artifact_corrupt_retention_seconds={settings.artifact_corrupt_retention_seconds}")
     print(f"artifact_orphan_grace_seconds={settings.artifact_orphan_grace_seconds}")

@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from agent_music.artifact_store import AtomicArtifactStore
+from agent_music.backends.fake_studio import FAKE_STUDIO_DESCRIPTOR
 from agent_music.config import HarnessSettings
-from agent_music.domain import ProjectId, RevisionId
+from agent_music.domain import ArtifactId, ProjectId, RevisionId, UserId
 from agent_music.generation import (
     GeneratedTake,
     GenerationBatchResult,
@@ -74,6 +75,71 @@ class CompletedGenerationRunner:
 
 
 class ResultProcessingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_installed_fake_runner_publishes_playable_authorized_takes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = HarnessSettings(
+                database_path=root / "harness.db",
+                artifact_root=root / "artifacts",
+                transfer_root=root / "transfers",
+                runner="fake",
+                fake_job_seconds=0.001,
+                scheduler_poll_seconds=0.005,
+                idle_timeout_seconds=1.0,
+            )
+            request = MusicGenerationRequest(
+                1,
+                "request_fake_studio",
+                ProjectId("project_fake_studio"),
+                "f" * 64,
+                (
+                    RevisionId("rev_brief"),
+                    RevisionId("rev_blueprint"),
+                    RevisionId("rev_plan"),
+                ),
+                FAKE_STUDIO_DESCRIPTOR.backend_id,
+                FAKE_STUDIO_DESCRIPTOR.source_revision,
+                "text2music",
+                "und",
+                VocalMode.INSTRUMENTAL,
+                "Synthetic acceptance tone",
+                None,
+                1.0,
+                (
+                    TakeSpec("take_one", "one", 11, {}),
+                    TakeSpec("take_two", "two", 22, {}),
+                ),
+            )
+            harness = GpuHarness(settings)
+            await harness.start()
+            job = harness.enqueue(
+                user_id="usr_fake",
+                kind="music.generate",
+                payload={
+                    "generation_request": request_to_json(request),
+                    "plan_revision_id": "rev_plan",
+                },
+            )
+            await wait_until(lambda: harness.store.get(job.id).state is JobState.SUCCEEDED)
+            completed = harness.store.get(job.id)
+            reader = harness.artifact_reader
+            self.assertIsNotNone(reader)
+            assert completed.result is not None
+            takes = completed.result["generation"]["takes"]
+            self.assertEqual(2, len(takes))
+            for take in takes:
+                audio = take["audio_artifact"]
+                assert reader is not None
+                download = reader.read_for_owner(
+                    owner_id=UserId("usr_fake"),
+                    artifact_id=ArtifactId(audio["id"]),
+                )
+                self.assertEqual("audio/wav", download.media_type)
+                self.assertEqual(audio["sha256"], hashlib.sha256(download.content).hexdigest())
+                self.assertGreater(len(download.content), 44)
+                self.assertTrue(take["manifest"]["environment"]["synthetic"])
+            await harness.close()
+
     async def test_success_is_committed_only_after_import_and_survives_restart(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

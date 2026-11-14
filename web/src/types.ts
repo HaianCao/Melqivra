@@ -191,6 +191,29 @@ export interface RunnerSnapshot {
   worker_mode: string;
 }
 
+export interface TakeArtifact {
+  id: string;
+  media_type: string;
+  size_bytes: number;
+  sha256: string;
+}
+
+export interface ProjectTake {
+  id: string;
+  source_job_id: string;
+  batch_id: string;
+  plan_revision_id: string;
+  seed: number | null;
+  audio_artifact: TakeArtifact;
+  manifest_artifact: TakeArtifact;
+  manifest: JsonObject;
+}
+
+export interface TakePage {
+  items: ProjectTake[];
+  next_cursor: string | null;
+}
+
 export interface ApiErrorEnvelope {
   error: {
     code: string;

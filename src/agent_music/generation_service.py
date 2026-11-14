@@ -14,7 +14,13 @@ from agent_music.approval_repository import (
     ApprovalRequest,
     RiskClass,
 )
-from agent_music.backend_routing import BackendIntent, BackendOption, propose_backends
+from agent_music.backend_routing import (
+    DEFAULT_BACKEND_POLICIES,
+    BackendIntent,
+    BackendOption,
+    BackendPolicy,
+    propose_backends,
+)
 from agent_music.creative import (
     ApprovedGenerationContract,
     CreativePlanningError,
@@ -75,6 +81,7 @@ def build_generation_candidates(
     *,
     owner_id: UserId,
     project_id: ProjectId,
+    policies: tuple[BackendPolicy, ...] = DEFAULT_BACKEND_POLICIES,
 ) -> tuple[GenerationCandidate, ...]:
     """Compile compatible exact requests from the currently accepted contract."""
 
@@ -126,7 +133,10 @@ def build_generation_candidates(
     vocal_mode = (
         VocalMode.INSTRUMENTAL if brief.vocal.casefold() == "instrumental" else VocalMode.VOCAL
     )
-    proposal = propose_backends(BackendIntent(operation, brief.language, vocal_mode, duration))
+    proposal = propose_backends(
+        BackendIntent(operation, brief.language, vocal_mode, duration),
+        policies=policies,
+    )
     source_revision_ids = (
         contract.brief_revision_id,
         contract.blueprint_revision_id,

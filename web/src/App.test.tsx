@@ -10,6 +10,7 @@ import type {
   DocumentType,
   JsonObject,
   Project,
+  ProjectTake,
   Revision,
 } from "./types";
 
@@ -21,6 +22,19 @@ function jsonResponse(body: object, status = 200): Response {
 }
 
 const lantern: Project = { id: "prj_one", title: "Lantern song", created_at: 1 };
+
+function stubStudioFetch(
+  fetchMock: ReturnType<typeof vi.fn<typeof fetch>>,
+  takes: ProjectTake[] = [],
+): void {
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.includes("/takes?")) {
+      return Promise.resolve(jsonResponse({ items: takes, next_cursor: null }));
+    }
+    return fetchMock(input, init);
+  });
+}
 
 function chatEvent(
   sequence: number,
@@ -121,6 +135,7 @@ function bootstrapFetch(
   projects: Project[] = [lantern],
   selected = lantern,
   csrfToken: string | null = null,
+  takes: ProjectTake[] = [],
 ) {
   const url = new URL(window.location.href);
   if (!url.searchParams.has("view")) {
@@ -145,7 +160,7 @@ function bootstrapFetch(
       }),
     )
     .mockResolvedValueOnce(jsonResponse(document));
-  vi.stubGlobal("fetch", fetchMock);
+  stubStudioFetch(fetchMock, takes);
   return fetchMock;
 }
 
@@ -233,7 +248,7 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
         next_cursor: null,
       }),
     );
-  vi.stubGlobal("fetch", fetchMock);
+  stubStudioFetch(fetchMock);
   const user = userEvent.setup();
   const { container } = render(<App />);
 
@@ -424,7 +439,7 @@ it("approves an exact generation contract and recovers failed queue state", asyn
         next_cursor: null,
       }),
     );
-  vi.stubGlobal("fetch", fetchMock);
+  stubStudioFetch(fetchMock);
   const user = userEvent.setup();
   const { container } = render(<App />);
 
@@ -447,6 +462,100 @@ it("approves an exact generation contract and recovers failed queue state", asyn
   expect(
     (await axe(container, { rules: { "color-contrast": { enabled: false } } })).violations,
   ).toEqual([]);
+});
+
+it("loads authorized audio, compares durable takes, and reconstructs after reload", async () => {
+  window.history.replaceState({}, "", "/?project=prj_one&view=documents");
+  class ObjectUrl extends URL {
+    static createObjectURL = vi.fn((blob: Blob) => `blob:authorized-${blob.size}`);
+    static revokeObjectURL = vi.fn();
+  }
+  vi.stubGlobal("URL", ObjectUrl);
+  const manifest = (takeId: string, seed: number): JsonObject => ({
+    schema_version: 1,
+    project_id: lantern.id,
+    take_id: takeId,
+    backend: "fake_studio",
+    backend_revision: "melqivra-fake-studio-v1",
+    model_ids: ["melqivra/fake-sine@1"],
+    license_provenance: ["Apache-2.0"],
+    seed,
+    audio: { duration_seconds: 4, sample_rate_hz: 8000, channels: 1 },
+    environment: { provider: "fake", device: "cpu", synthetic: true },
+  });
+  const takes: ProjectTake[] = [
+    {
+      id: "take_01",
+      source_job_id: "job_audio",
+      batch_id: "batch_audio",
+      plan_revision_id: "rev_plan",
+      seed: 100,
+      audio_artifact: {
+        id: "art_take_01_audio",
+        media_type: "audio/wav",
+        size_bytes: 4,
+        sha256: "a".repeat(64),
+      },
+      manifest_artifact: {
+        id: "art_take_01_manifest",
+        media_type: "application/json",
+        size_bytes: 4,
+        sha256: "b".repeat(64),
+      },
+      manifest: manifest("take_01", 100),
+    },
+    {
+      id: "take_02",
+      source_job_id: "job_audio",
+      batch_id: "batch_audio",
+      plan_revision_id: "rev_plan",
+      seed: 8019,
+      audio_artifact: {
+        id: "art_take_02_audio",
+        media_type: "audio/wav",
+        size_bytes: 4,
+        sha256: "c".repeat(64),
+      },
+      manifest_artifact: {
+        id: "art_take_02_manifest",
+        media_type: "application/json",
+        size_bytes: 4,
+        sha256: "d".repeat(64),
+      },
+      manifest: manifest("take_02", 8019),
+    },
+  ];
+  const fetchMock = bootstrapFetch(undefined, undefined, undefined, null, takes);
+  fetchMock
+    .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3, 4]), { headers: { "Content-Type": "audio/wav" } }))
+    .mockResolvedValueOnce(new Response(new Uint8Array([5, 6, 7, 8]), { headers: { "Content-Type": "audio/wav" } }))
+    .mockResolvedValueOnce(new Response(new Uint8Array([5, 6, 7, 8]), { headers: { "Content-Type": "audio/wav" } }));
+  const user = userEvent.setup();
+  const firstRender = render(<App />);
+
+  expect(await screen.findByRole("heading", { name: "2 playable takes" })).not.toBeNull();
+  expect(await screen.findByLabelText("Take A take_01 audio")).not.toBeNull();
+  expect(await screen.findByLabelText("Take B take_02 audio")).not.toBeNull();
+  expect(screen.getAllByText("fake_studio")).toHaveLength(2);
+  expect(screen.getAllByText("Apache-2.0")).toHaveLength(2);
+  await user.selectOptions(screen.getByLabelText("Compare A"), "take_02");
+  expect(await screen.findByLabelText("Take A take_02 audio")).not.toBeNull();
+  await user.click(screen.getAllByText("Full provenance manifest")[0]);
+  expect(screen.getAllByText(/"synthetic": true/)).toHaveLength(2);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("art_take_01_audio"))).toBe(true);
+  expect(
+    (await axe(firstRender.container, { rules: { "color-contrast": { enabled: false } } })).violations,
+  ).toEqual([]);
+
+  firstRender.unmount();
+  expect(ObjectUrl.revokeObjectURL).toHaveBeenCalled();
+  const reloadFetch = bootstrapFetch(undefined, undefined, undefined, null, takes);
+  reloadFetch
+    .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3, 4]), { headers: { "Content-Type": "audio/wav" } }))
+    .mockResolvedValueOnce(new Response(new Uint8Array([5, 6, 7, 8]), { headers: { "Content-Type": "audio/wav" } }));
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: "2 playable takes" })).not.toBeNull();
+  expect(await screen.findByLabelText("Take A take_01 audio")).not.toBeNull();
 });
 
 it("creates and selects a project with CSRF-protected service mutations", async () => {

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
@@ -86,6 +86,11 @@ class HarnessSettings:
     api_sse_poll_seconds: float = 0.25
     api_sse_keepalive_seconds: float = 15.0
     api_sse_batch_size: int = 100
+    planner_base_url: str = ""
+    planner_api_key: str = field(default="", repr=False)
+    planner_model: str = ""
+    planner_timeout_seconds: float = 30.0
+    planner_max_attempts: int = 2
 
     modal_executable: str = "modal"
     modal_cli_version: str = "1.6.3"
@@ -199,6 +204,11 @@ class HarnessSettings:
             api_sse_poll_seconds=float(os.getenv("API_SSE_POLL_SECONDS", "0.25")),
             api_sse_keepalive_seconds=float(os.getenv("API_SSE_KEEPALIVE_SECONDS", "15")),
             api_sse_batch_size=int(os.getenv("API_SSE_BATCH_SIZE", "100")),
+            planner_base_url=os.getenv("PLANNER_BASE_URL", "").strip(),
+            planner_api_key=os.getenv("PLANNER_API_KEY", "").strip(),
+            planner_model=os.getenv("PLANNER_MODEL", "").strip(),
+            planner_timeout_seconds=float(os.getenv("PLANNER_TIMEOUT_SECONDS", "30")),
+            planner_max_attempts=int(os.getenv("PLANNER_MAX_ATTEMPTS", "2")),
             modal_executable=os.getenv("MODAL_EXECUTABLE", "modal"),
             modal_cli_version=os.getenv("MODAL_CLI_VERSION", "1.6.3").strip(),
             modal_app_name=os.getenv("MODAL_APP_NAME", "melqivra-gpu-runner"),
@@ -366,6 +376,17 @@ class HarnessSettings:
             raise ValueError("API_SSE_KEEPALIVE_SECONDS must be at least the poll interval")
         if self.api_sse_batch_size < 1 or self.api_sse_batch_size > 100:
             raise ValueError("API_SSE_BATCH_SIZE must be between 1 and 100")
+        planner_values = (self.planner_base_url, self.planner_api_key, self.planner_model)
+        if any(planner_values) and not all(planner_values):
+            raise ValueError(
+                "PLANNER_BASE_URL, PLANNER_API_KEY, and PLANNER_MODEL must be configured together"
+            )
+        if self.planner_base_url and not self.planner_base_url.startswith("https://"):
+            raise ValueError("PLANNER_BASE_URL must use HTTPS")
+        if not math.isfinite(self.planner_timeout_seconds) or self.planner_timeout_seconds <= 0:
+            raise ValueError("PLANNER_TIMEOUT_SECONDS must be positive")
+        if self.planner_max_attempts < 1 or self.planner_max_attempts > 3:
+            raise ValueError("PLANNER_MAX_ATTEMPTS must be between 1 and 3")
         if self.modal_command_timeout_seconds <= 0:
             raise ValueError("MODAL_COMMAND_TIMEOUT_SECONDS must be positive")
         if not self.modal_cli_version:

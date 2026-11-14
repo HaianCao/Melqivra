@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 from agent_music.domain import (
     Artifact,
@@ -18,6 +21,9 @@ from agent_music.domain import (
     UserId,
     validate_identifier,
 )
+
+if TYPE_CHECKING:
+    from agent_music.artifact_service import ArtifactDownload
 
 _MEDIA_TYPE = re.compile(r"^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$")
 
@@ -41,6 +47,7 @@ class AtomicArtifactStore:
 
     def __init__(self, root: Path) -> None:
         self._root = root.resolve()
+        self._lock = threading.RLock()
         self._root.mkdir(parents=True, exist_ok=True)
 
     def put(
@@ -142,8 +149,48 @@ class AtomicArtifactStore:
     ) -> tuple[Artifact, ...]:
         """Publish through the shared contract for the filesystem development adapter."""
 
-        _ = owner_id
-        return self.put_batch(project_id=project_id, batch_id=batch_id, writes=writes)
+        artifacts = self.put_batch(project_id=project_id, batch_id=batch_id, writes=writes)
+        with self._lock:
+            for artifact in artifacts:
+                self._publish_catalog_entry(owner_id=owner_id, artifact=artifact)
+        return artifacts
+
+    def read_for_owner(
+        self,
+        *,
+        owner_id: UserId,
+        artifact_id: ArtifactId,
+    ) -> ArtifactDownload:
+        """Authorize a development artifact through its durable local catalog."""
+
+        from agent_music.artifact_service import ArtifactDownload
+
+        validate_identifier(str(owner_id))
+        validate_identifier(str(artifact_id))
+        with self._lock:
+            metadata = self._read_catalog_entry(artifact_id)
+        if metadata["owner_id"] != str(owner_id):
+            raise KeyError(str(artifact_id))
+        artifact = Artifact(
+            id=artifact_id,
+            project_id=ProjectId(cast(str, metadata["project_id"])),
+            media_type=cast(str, metadata["media_type"]),
+            size_bytes=cast(int, metadata["size_bytes"]),
+            sha256=cast(str, metadata["sha256"]),
+            relative_path=cast(str, metadata["relative_path"]),
+            source_revision_ids=tuple(
+                RevisionId(item) for item in cast(list[str], metadata["source_revision_ids"])
+            ),
+        )
+        content = self.read(project_id=artifact.project_id, artifact=artifact)
+        return ArtifactDownload(
+            artifact_id=artifact.id,
+            project_id=artifact.project_id,
+            media_type=artifact.media_type,
+            size_bytes=artifact.size_bytes,
+            sha256=artifact.sha256,
+            content=content,
+        )
 
     def read(self, *, project_id: ProjectId, artifact: Artifact) -> bytes:
         """Read an authorized artifact and verify its path, length, and checksum."""
@@ -179,6 +226,79 @@ class AtomicArtifactStore:
         if not directory.is_relative_to(self._root):
             raise ValueError("Artifact path escaped storage root")
         return directory
+
+    def _catalog_path(self, artifact_id: ArtifactId) -> Path:
+        validate_identifier(str(artifact_id))
+        directory = (self._root / ".catalog").resolve()
+        if directory.parent != self._root:
+            raise ValueError("Artifact catalog escaped storage root")
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / f"{artifact_id}.json"
+
+    def _publish_catalog_entry(self, *, owner_id: UserId, artifact: Artifact) -> None:
+        metadata = {
+            "schema_version": 1,
+            "owner_id": str(owner_id),
+            "project_id": str(artifact.project_id),
+            "artifact_id": str(artifact.id),
+            "media_type": artifact.media_type,
+            "size_bytes": artifact.size_bytes,
+            "sha256": artifact.sha256,
+            "relative_path": artifact.relative_path,
+            "source_revision_ids": [str(item) for item in artifact.source_revision_ids],
+        }
+        encoded = (
+            json.dumps(metadata, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
+        ).encode("utf-8")
+        destination = self._catalog_path(artifact.id)
+        if destination.exists():
+            if destination.read_bytes() != encoded:
+                raise CorruptArtifactError(str(artifact.id))
+            return
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".pending-",
+            dir=destination.parent,
+        )
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if destination.exists():
+                if destination.read_bytes() != encoded:
+                    raise CorruptArtifactError(str(artifact.id))
+            else:
+                os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _read_catalog_entry(self, artifact_id: ArtifactId) -> dict[str, object]:
+        path = self._catalog_path(artifact_id)
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise KeyError(str(artifact_id)) from error
+        if not isinstance(payload, dict):
+            raise CorruptArtifactError(str(artifact_id))
+        required_strings = (
+            "owner_id",
+            "project_id",
+            "artifact_id",
+            "media_type",
+            "sha256",
+            "relative_path",
+        )
+        if (
+            payload.get("schema_version") != 1
+            or any(not isinstance(payload.get(name), str) for name in required_strings)
+            or payload.get("artifact_id") != str(artifact_id)
+            or not isinstance(payload.get("size_bytes"), int)
+            or not isinstance(payload.get("source_revision_ids"), list)
+            or not all(isinstance(item, str) for item in payload["source_revision_ids"])
+        ):
+            raise CorruptArtifactError(str(artifact_id))
+        return payload
 
     def _batch_artifact(
         self,

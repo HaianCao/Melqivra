@@ -22,6 +22,7 @@ import type {
   JobEvent,
   JsonObject,
   Project,
+  ProjectTake,
   Revision,
   RunnerSnapshot,
   Session,
@@ -1588,17 +1589,179 @@ function EmptyStudio() {
   );
 }
 
-function PlaybackDock() {
+function takeManifestText(take: ProjectTake, key: string, fallback = "Unavailable"): string {
+  const value = take.manifest[key];
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
+    return value.join(", ");
+  }
+  return fallback;
+}
+
+function takeNestedText(
+  take: ProjectTake,
+  objectKey: string,
+  key: string,
+  fallback = "Unavailable",
+): string {
+  const nested = take.manifest[objectKey];
+  if (typeof nested !== "object" || nested === null || Array.isArray(nested)) return fallback;
+  const value = nested[key];
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+    ? String(value)
+    : fallback;
+}
+
+function AudioTake({ take, label }: { take: ProjectTake; label: string }) {
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const headingId = `${label.toLowerCase().replaceAll(" ", "-")}-${take.id}`;
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    studioApi
+      .artifactBlob(take.audio_artifact.id)
+      .then((blob) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setAudioUrl(objectUrl);
+        setError(null);
+      })
+      .catch((failure: unknown) => {
+        if (active) setError(readableError(failure));
+      });
+    return () => {
+      active = false;
+      if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
+    };
+  }, [take.audio_artifact.id]);
+
+  return (
+    <article className="take-comparison-card" aria-labelledby={headingId}>
+      <div className="take-card-heading">
+        <div>
+          <span className="comparison-label">{label}</span>
+          <h3 id={headingId}>{take.id}</h3>
+        </div>
+        <span className="status-chip">Seed {take.seed ?? "n/a"}</span>
+      </div>
+      {error !== null ? (
+        <p className="inline-error" role="alert">
+          {error}
+        </p>
+      ) : audioUrl === null ? (
+        <p className="field-note">Preparing authorized audio…</p>
+      ) : (
+        <audio controls preload="metadata" src={audioUrl} aria-label={`${label} ${take.id} audio`} />
+      )}
+      <dl className="take-manifest-grid">
+        <div><dt>Backend</dt><dd>{takeManifestText(take, "backend")}</dd></div>
+        <div><dt>Revision</dt><dd>{takeManifestText(take, "backend_revision")}</dd></div>
+        <div><dt>Models</dt><dd>{takeManifestText(take, "model_ids")}</dd></div>
+        <div><dt>Licenses</dt><dd>{takeManifestText(take, "license_provenance")}</dd></div>
+        <div><dt>Duration</dt><dd>{takeNestedText(take, "audio", "duration_seconds")} s</dd></div>
+        <div><dt>Format</dt><dd>{takeNestedText(take, "audio", "sample_rate_hz")} Hz · {takeNestedText(take, "audio", "channels")} ch</dd></div>
+        <div><dt>Provider</dt><dd>{takeNestedText(take, "environment", "provider")}</dd></div>
+        <div><dt>SHA-256</dt><dd><code>{take.audio_artifact.sha256.slice(0, 16)}…</code></dd></div>
+      </dl>
+      <details>
+        <summary>Full provenance manifest</summary>
+        <pre className="event-payload">{JSON.stringify(take.manifest, null, 2)}</pre>
+      </details>
+    </article>
+  );
+}
+
+function PlaybackDock({
+  project,
+  announce,
+}: {
+  project: Project | null;
+  announce: (message: string) => void;
+}) {
+  const [takes, setTakes] = useState<ProjectTake[]>([]);
+  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [error, setError] = useState<string | null>(null);
+  const [slotA, setSlotA] = useState<string | null>(null);
+  const [slotB, setSlotB] = useState<string | null>(null);
+
+  async function load() {
+    if (project === null) return;
+    try {
+      const next = await studioApi.allTakes(project.id);
+      setTakes(next);
+      setSlotA((current) => (next.some((take) => take.id === current) ? current : next[0]?.id ?? null));
+      setSlotB((current) =>
+        next.some((take) => take.id === current)
+          ? current
+          : next[1]?.id ?? next[0]?.id ?? null,
+      );
+      setError(null);
+      setLoadState("ready");
+    } catch (failure) {
+      const message = readableError(failure);
+      setError(message);
+      setLoadState("error");
+      announce(message);
+    }
+  }
+
+  useEffect(() => {
+    setTakes([]);
+    setSlotA(null);
+    setSlotB(null);
+    if (project === null) {
+      setLoadState("ready");
+      return;
+    }
+    setLoadState("loading");
+    void load();
+  }, [project?.id]);
+
+  const first = takes.find((take) => take.id === slotA) ?? null;
+  const second = takes.find((take) => take.id === slotB) ?? null;
+
   return (
     <section className="playback-dock" aria-labelledby="takes-heading">
-      <div>
-        <p className="eyebrow">Take library</p>
-        <h2 id="takes-heading">No audio takes yet</h2>
+      <div className="take-library-heading">
+        <div>
+          <p className="eyebrow">Take library</p>
+          <h2 id="takes-heading">
+            {takes.length === 0 ? "No audio takes yet" : `${takes.length} playable takes`}
+          </h2>
+        </div>
+        <button type="button" className="secondary-button" onClick={() => void load()} disabled={project === null}>
+          Refresh takes
+        </button>
       </div>
-      <p>Generated audio and provenance-rich manifests will stay with this project.</p>
-      <button type="button" disabled>
-        Compare takes
-      </button>
+      {loadState === "loading" ? <p>Loading durable takes…</p> : null}
+      {error !== null ? <p className="inline-error" role="alert">{error}</p> : null}
+      {loadState === "ready" && takes.length === 0 ? (
+        <p>Approved generation results will appear here with audio and provenance manifests.</p>
+      ) : null}
+      {takes.length > 0 ? (
+        <>
+          <div className="comparison-controls" aria-label="Take comparison selection">
+            <label>
+              Compare A
+              <select value={slotA ?? ""} onChange={(event) => setSlotA(event.target.value)}>
+                {takes.map((take) => <option key={`a-${take.id}`} value={take.id}>{take.id}</option>)}
+              </select>
+            </label>
+            <label>
+              Compare B
+              <select value={slotB ?? ""} onChange={(event) => setSlotB(event.target.value)}>
+                {takes.map((take) => <option key={`b-${take.id}`} value={take.id}>{take.id}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="take-comparison-grid">
+            {first !== null ? <AudioTake key={`a-${first.id}`} take={first} label="Take A" /> : null}
+            {second !== null ? <AudioTake key={`b-${second.id}`} take={second} label="Take B" /> : null}
+          </div>
+        </>
+      ) : null}
     </section>
   );
 }
@@ -1790,7 +1953,7 @@ export default function App() {
               onOpenDocuments={() => changeWorkspaceMode("documents")}
             />
           )}
-          <PlaybackDock />
+          <PlaybackDock project={selected} announce={setAnnouncement} />
         </div>
       )}
     </div>

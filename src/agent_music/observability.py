@@ -21,6 +21,7 @@ _PROJECT_ITEM = re.compile(r"^/v1/projects/[^/]+$")
 _PROJECT_DOCUMENT = re.compile(r"^/v1/projects/[^/]+/documents/[^/]+(?:/.*)?$")
 _PROJECT_CHAT = re.compile(r"^/v1/projects/[^/]+/chat(?:/.*)?$")
 _PROJECT_GENERATION = re.compile(r"^/v1/projects/[^/]+/generation(?:/.*)?$")
+_PROJECT_TAKES = re.compile(r"^/v1/projects/[^/]+/takes$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +179,8 @@ def classify_http_route(path: str) -> str:
         return "project_chat"
     if _PROJECT_GENERATION.fullmatch(path):
         return "project_generation"
+    if _PROJECT_TAKES.fullmatch(path):
+        return "project_takes"
     if _PROJECT_ITEM.fullmatch(path):
         return "project_item"
     if _PROJECT_DOCUMENT.fullmatch(path):
@@ -204,6 +207,7 @@ def allowed_route_classes() -> frozenset[str]:
             "project_chat",
             "project_documents",
             "project_generation",
+            "project_takes",
             "project_import",
             "projects_collection",
             "session",

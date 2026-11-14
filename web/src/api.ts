@@ -15,9 +15,11 @@ import type {
   Project,
   ProjectDetail,
   ProjectPage,
+  ProjectTake,
   Revision,
   RunnerSnapshot,
   Session,
+  TakePage,
 } from "./types";
 
 export class ApiError extends Error {
@@ -51,19 +53,41 @@ function developmentIdentity(): string | null {
   return import.meta.env.VITE_DEV_USER_ID || "usr_local";
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+function requestHeaders(init: RequestInit): Headers {
   const headers = new Headers(init.headers);
-  headers.set("Accept", "application/json");
   const identity = developmentIdentity();
   if (identity !== null) {
     headers.set("X-User-Id", identity);
   }
-  if (typeof init.body === "string" && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
   const method = (init.method ?? "GET").toUpperCase();
   if (!["GET", "HEAD", "OPTIONS"].includes(method) && csrfToken !== null) {
     headers.set("X-CSRF-Token", csrfToken);
+  }
+  return headers;
+}
+
+async function responseError(response: Response): Promise<ApiError> {
+  let envelope: ApiErrorEnvelope | null = null;
+  try {
+    envelope = (await response.json()) as ApiErrorEnvelope;
+  } catch {
+    envelope = null;
+  }
+  const detail = envelope?.error;
+  return new ApiError(
+    response.status,
+    detail?.code ?? "request_failed",
+    detail?.message ?? "The studio request failed.",
+    detail?.request_id ?? response.headers.get("X-Request-ID"),
+    detail?.details ?? null,
+  );
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = requestHeaders(init);
+  headers.set("Accept", "application/json");
+  if (typeof init.body === "string" && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
   }
   const response = await fetch(path, {
     ...init,
@@ -71,20 +95,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers,
   });
   if (!response.ok) {
-    let envelope: ApiErrorEnvelope | null = null;
-    try {
-      envelope = (await response.json()) as ApiErrorEnvelope;
-    } catch {
-      envelope = null;
-    }
-    const detail = envelope?.error;
-    throw new ApiError(
-      response.status,
-      detail?.code ?? "request_failed",
-      detail?.message ?? "The studio request failed.",
-      detail?.request_id ?? response.headers.get("X-Request-ID"),
-      detail?.details ?? null,
-    );
+    throw await responseError(response);
   }
   return (await response.json()) as T;
 }
@@ -295,5 +306,34 @@ export const studioApi = {
   },
   runner(): Promise<RunnerSnapshot> {
     return request<RunnerSnapshot>("/v1/gpu/runner");
+  },
+  takes(projectId: string, limit = 20, cursor?: string): Promise<TakePage> {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (cursor !== undefined) query.set("cursor", cursor);
+    return request<TakePage>(
+      `/v1/projects/${encodeURIComponent(projectId)}/takes?${query.toString()}`,
+    );
+  },
+  async allTakes(projectId: string): Promise<ProjectTake[]> {
+    const collected: ProjectTake[] = [];
+    let cursor: string | undefined;
+    do {
+      const query = new URLSearchParams({ limit: "20" });
+      if (cursor !== undefined) query.set("cursor", cursor);
+      const page = await request<TakePage>(
+        `/v1/projects/${encodeURIComponent(projectId)}/takes?${query.toString()}`,
+      );
+      collected.push(...page.items);
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor !== undefined);
+    return collected;
+  },
+  async artifactBlob(artifactId: string): Promise<Blob> {
+    const response = await fetch(`/v1/artifacts/${encodeURIComponent(artifactId)}`, {
+      credentials: "same-origin",
+      headers: requestHeaders({}),
+    });
+    if (!response.ok) throw await responseError(response);
+    return response.blob();
   },
 };

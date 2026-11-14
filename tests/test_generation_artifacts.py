@@ -12,8 +12,8 @@ import wave
 from pathlib import Path
 from unittest import mock
 
-from agent_music.artifact_store import AtomicArtifactStore, CorruptArtifactError
-from agent_music.domain import ProjectId, RevisionId, UserId
+from agent_music.artifact_store import ArtifactWrite, AtomicArtifactStore, CorruptArtifactError
+from agent_music.domain import ArtifactId, ProjectId, RevisionId, UserId
 from agent_music.generation import (
     GeneratedTake,
     GenerationBatchResult,
@@ -161,6 +161,73 @@ class GenerationArtifactImportTests(unittest.TestCase):
             (root / "artifacts" / audio.relative_path).write_bytes(b"tampered")
             with self.assertRaises(CorruptArtifactError):
                 self._import(store, remote, result)
+
+    def test_local_catalog_survives_restart_and_authorizes_exact_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifacts"
+            artifact_id = ArtifactId("art_catalog_audio")
+            write = ArtifactWrite(
+                artifact_id,
+                "audio/wav",
+                b"durable-audio-bytes",
+                (RevisionId("rev_plan"),),
+            )
+            AtomicArtifactStore(root).publish_batch(
+                owner_id=UserId("usr_alice"),
+                project_id=ProjectId("project_catalog"),
+                batch_id="batch_catalog",
+                writes=(write,),
+            )
+
+            reopened = AtomicArtifactStore(root)
+            downloaded = reopened.read_for_owner(
+                owner_id=UserId("usr_alice"),
+                artifact_id=artifact_id,
+            )
+            self.assertEqual(b"durable-audio-bytes", downloaded.content)
+            with self.assertRaises(KeyError):
+                reopened.read_for_owner(
+                    owner_id=UserId("usr_bob"),
+                    artifact_id=artifact_id,
+                )
+
+            artifact_path = (
+                root / "projects" / "project_catalog" / "artifacts" / "batch_catalog" / artifact_id
+            )
+            artifact_path.write_bytes(b"tampered-audio")
+            with self.assertRaises(CorruptArtifactError):
+                reopened.read_for_owner(
+                    owner_id=UserId("usr_alice"),
+                    artifact_id=artifact_id,
+                )
+
+    def test_local_catalog_rejects_tampered_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifacts"
+            artifact_id = ArtifactId("art_catalog_manifest")
+            AtomicArtifactStore(root).publish_batch(
+                owner_id=UserId("usr_alice"),
+                project_id=ProjectId("project_catalog"),
+                batch_id="batch_catalog",
+                writes=(
+                    ArtifactWrite(
+                        artifact_id,
+                        "application/json",
+                        b"{}",
+                        (RevisionId("rev_plan"),),
+                    ),
+                ),
+            )
+            catalog = root / ".catalog" / f"{artifact_id}.json"
+            payload = json.loads(catalog.read_text(encoding="utf-8"))
+            payload["artifact_id"] = "art_other"
+            catalog.write_text(json.dumps(payload), encoding="utf-8")
+
+            with self.assertRaises(CorruptArtifactError):
+                AtomicArtifactStore(root).read_for_owner(
+                    owner_id=UserId("usr_alice"),
+                    artifact_id=artifact_id,
+                )
 
     def _import(
         self,

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from agent_music.backends.ace_step import ACE_STEP_INSTRUMENTAL_DESCRIPTOR
+from agent_music.backends.fake_studio import FAKE_STUDIO_DESCRIPTOR
 from agent_music.backends.heartmula import HEARTMULA_DESCRIPTOR
 from agent_music.generation import MusicBackendDescriptor, VocalMode
 
@@ -15,6 +16,7 @@ class BackendReleaseStatus(StrEnum):
 
     VERIFIED_CANDIDATE = "verified_candidate"
     RESEARCH_ONLY = "research_only"
+    DEVELOPMENT_ONLY = "development_only"
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +72,12 @@ DEFAULT_BACKEND_POLICIES = (
     ),
 )
 
+FAKE_BACKEND_POLICY = BackendPolicy(
+    FAKE_STUDIO_DESCRIPTOR,
+    BackendReleaseStatus.DEVELOPMENT_ONLY,
+    "Synthetic CPU tones for local development and browser acceptance tests only.",
+)
+
 
 def propose_backends(
     intent: BackendIntent,
@@ -113,6 +121,7 @@ def propose_backends(
     rank = {
         BackendReleaseStatus.VERIFIED_CANDIDATE: 0,
         BackendReleaseStatus.RESEARCH_ONLY: 1,
+        BackendReleaseStatus.DEVELOPMENT_ONLY: 2,
     }
     options.sort(key=lambda option: (rank[option.status], option.backend_id))
     return BackendProposal(intent, tuple(options))

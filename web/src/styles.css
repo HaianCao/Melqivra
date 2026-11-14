@@ -235,13 +235,10 @@ button:disabled {
 
 .playback-dock {
   grid-area: player;
-  min-height: 6rem;
-  padding: 0.85rem 1.15rem;
+  min-height: 8rem;
+  padding: 1rem 1.15rem 1.25rem;
   border-top: 1px solid var(--line);
-  display: grid;
-  grid-template-columns: minmax(12rem, 0.8fr) minmax(18rem, 1.6fr) auto;
-  gap: 1.25rem;
-  align-items: center;
+  display: block;
   background: #151412;
 }
 
@@ -1405,6 +1402,106 @@ code {
   padding: 0.65rem 0.9rem;
 }
 
+.take-library-heading,
+.take-card-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.comparison-controls {
+  margin: 1rem 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+
+.comparison-controls label {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.comparison-controls select {
+  width: 100%;
+  padding: 0.65rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  color: var(--ink);
+  background: #1d1b18;
+  font: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.take-comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+
+.take-comparison-card {
+  min-width: 0;
+  padding: 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  background: #1a1815;
+}
+
+.take-comparison-card audio {
+  width: 100%;
+  margin: 0.8rem 0;
+  accent-color: var(--accent-strong);
+}
+
+.comparison-label {
+  color: var(--accent-strong);
+  font-size: 0.68rem;
+  font-weight: 850;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.take-manifest-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+  margin: 0 0 0.8rem;
+}
+
+.take-manifest-grid div {
+  min-width: 0;
+  padding: 0.55rem;
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-radius: 0.55rem;
+  background: rgb(255 255 255 / 2%);
+}
+
+.take-manifest-grid dt {
+  color: var(--muted);
+  font-size: 0.65rem;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.take-manifest-grid dd {
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
+  font-size: 0.74rem;
+}
+
+.take-comparison-card summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
 .fatal-state {
   max-width: 42rem;
   margin: 0 auto;
@@ -1536,12 +1633,16 @@ code {
   }
 
   .playback-dock {
-    grid-template-columns: 1fr;
-    gap: 0.65rem;
+    padding-inline: 0.85rem;
   }
 
   .playback-dock button {
     justify-self: start;
+  }
+
+  .take-comparison-grid,
+  .comparison-controls {
+    grid-template-columns: 1fr;
   }
 }
 
