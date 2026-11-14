@@ -22,7 +22,10 @@ provenance manifests, production cookie-session composition, and optional
 OpenAI-compatible planner composition are also implemented. The deterministic
 Chrome CLI acceptance covers desktop and narrow layouts, keyboard navigation,
 chat-to-audio, exact approval, authenticated playback, accessibility, and reload
-recovery without GPU or provider activity.
+recovery without GPU or provider activity. S09 adds capability-aware focused
+repaint, extend, section-regeneration, and reference review; immutable derived
+take lineage; waveform/section selection; loudness-matched audition; and
+checksummed WAV, FLAC, MP3, manifest, and confidence-gated timed-lyrics export.
 
 Repository: <https://github.com/HaianCao/Melqivra>
 
@@ -80,6 +83,14 @@ license does not grant redistribution rights for those assets.
   selection, backend/model/license/environment summaries, complete manifests,
   and checksum display. The filesystem development adapter persists an
   owner-scoped artifact catalog across restart.
+- Non-destructive take iteration with exact approval-bound durable jobs,
+  source-byte preservation checks, explicit smallest-operation negotiation,
+  parent/root lineage, waveform and section-range controls, cancel/retry
+  recovery, and read-only RMS-matched A/B playback. Unsupported local edits
+  require a separately reviewed whole-song generation instead of silently
+  falling back.
+- Checksummed WAV, FLAC, MP3, and provenance-manifest export. LRC/VTT are
+  offered only when alignment confidence meets the declared threshold.
 - A clearly labeled `fake_studio` backend is proposed only when
   `GPU_RUNNER=fake`; it publishes deterministic CPU-generated WAV files through
   the same durable result and artifact path without making a model-quality or
@@ -477,14 +488,18 @@ cd web
 npm ci
 npm run check
 npm run test:e2e:s08
+npm run test:e2e:s09
 npm audit --audit-level=high
 ~~~
 
-The S08 end-to-end command uses an installed Chrome/Chromium binary and the
-repository's locked Python environment. Set `S08_CHROME_PATH` only when the
+The S08 and S09 end-to-end commands use an installed Chrome/Chromium binary and
+the repository's locked Python environment. Set `S08_CHROME_PATH` only when the
 browser is installed outside the standard Windows, macOS, or Linux locations.
-It launches disposable local API/Vite processes, exercises deterministic CPU
-audio through the real durable result path, and removes its temporary state.
+They launch disposable local API/Vite processes, exercise deterministic CPU
+audio through the real durable result path, and remove temporary state. The S09
+mode additionally proves source immutability, chorus-to-repaint planning,
+derived lineage, loudness matching, browser exports, reload recovery, and
+desktop/narrow accessibility.
 
 Install the repository-managed hooks with `uv run pre-commit install
 --install-hooks --hook-type pre-commit --hook-type pre-push`. CI runs the same
