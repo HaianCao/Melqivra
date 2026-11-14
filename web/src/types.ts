@@ -296,6 +296,94 @@ export interface TakePage {
   next_cursor: string | null;
 }
 
+export interface EvaluationBenchmark {
+  dataset_id: string;
+  version: string;
+  title: string;
+  checksum: string;
+  coverage: JsonObject;
+}
+
+export type EvaluationArm =
+  | "direct_prompt"
+  | "agent_plan"
+  | "no_repair"
+  | "focused_repair"
+  | "regenerate_all";
+
+export interface EvaluationExperiment {
+  experiment_id: string;
+  dataset_id: string;
+  dataset_checksum: string;
+  subset: string;
+  arms: EvaluationArm[];
+  hypothesis: string;
+  primary_outcome: string;
+  population: string;
+  confidence_level: number;
+  minimum_native_ratings_per_pair: number;
+  random_seed: number;
+  created_at: number;
+  checksum: string;
+  candidate_count: number;
+  assignment_count: number;
+  rating_count: number;
+  report_count: number;
+}
+
+export interface EvaluationExperimentPage {
+  items: EvaluationExperiment[];
+}
+
+export interface EvaluationCandidateRecord {
+  candidate_id: string;
+  experiment_id: string;
+  case_id: string;
+  arm: EvaluationArm;
+  project_id: string;
+  take_id: string;
+  audio_sha256: string;
+  manifest_sha256: string;
+  created_at: number;
+}
+
+export interface EvaluationAssignment {
+  assignment_id: string;
+  experiment_id: string;
+  case_id: string;
+  samples: string[];
+  completed: boolean;
+}
+
+export type EvaluationRatingSource = "native_human" | "non_native_human" | "synthetic";
+export type EvaluationPreference = "sample_a" | "sample_b" | "tie";
+
+export interface EvaluationRubric {
+  intelligibility: number;
+  tone: number;
+  phrasing: number;
+  singability: number;
+  structure: number;
+}
+
+export interface EvaluationRatingReceipt {
+  rating_id: string;
+  assignment_id: string;
+  source: EvaluationRatingSource;
+  submitted_at: number;
+  claim_eligible: boolean;
+}
+
+export interface EvaluationReport {
+  report_id: string;
+  experiment_id: string;
+  population: string;
+  payload: JsonObject;
+  markdown: string;
+  created_at: number;
+  checksum: string;
+}
+
 export interface ApiErrorEnvelope {
   error: {
     code: string;

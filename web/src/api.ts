@@ -6,6 +6,16 @@ import type {
   ChatSubmission,
   DocumentState,
   DocumentType,
+  EvaluationAssignment,
+  EvaluationBenchmark,
+  EvaluationCandidateRecord,
+  EvaluationExperiment,
+  EvaluationExperimentPage,
+  EvaluationPreference,
+  EvaluationRatingReceipt,
+  EvaluationRatingSource,
+  EvaluationReport,
+  EvaluationRubric,
   GenerationOverview,
   IterationCandidate,
   IterationReviewInput,
@@ -426,5 +436,122 @@ export const studioApi = {
       manifestArtifactId: response.headers.get("X-Provenance-Manifest-ID") ?? "",
       filename: match?.[1] ?? `${takeId}.${format === "manifest" ? "json" : format}`,
     };
+  },
+  evaluationBenchmark(): Promise<EvaluationBenchmark> {
+    return request<EvaluationBenchmark>("/v1/evaluations/benchmark");
+  },
+  evaluationExperiments(limit = 100): Promise<EvaluationExperimentPage> {
+    return request<EvaluationExperimentPage>(`/v1/evaluations/experiments?limit=${limit}`);
+  },
+  evaluationExperiment(experimentId: string): Promise<EvaluationExperiment> {
+    return request<EvaluationExperiment>(
+      `/v1/evaluations/experiments/${encodeURIComponent(experimentId)}`,
+    );
+  },
+  createEvaluationExperiment(input: {
+    experiment_id: string;
+    dataset_id: string;
+    dataset_checksum: string;
+    subset: "evaluation";
+    arms: string[];
+    hypothesis: string;
+    primary_outcome: "overall_preference";
+    population: string;
+    confidence_level: number;
+    minimum_native_ratings_per_pair: number;
+    random_seed: number;
+  }): Promise<EvaluationExperiment> {
+    return request<EvaluationExperiment>("/v1/evaluations/experiments", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+  evaluationCandidates(experimentId: string): Promise<EvaluationCandidateRecord[]> {
+    return request<EvaluationCandidateRecord[]>(
+      `/v1/evaluations/experiments/${encodeURIComponent(experimentId)}/candidates`,
+    );
+  },
+  registerEvaluationCandidate(
+    experimentId: string,
+    input: {
+      candidate_id: string;
+      case_id: string;
+      arm: string;
+      project_id: string;
+      take_id: string;
+    },
+  ): Promise<EvaluationCandidateRecord> {
+    return request<EvaluationCandidateRecord>(
+      `/v1/evaluations/experiments/${encodeURIComponent(experimentId)}/candidates`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+  },
+  createEvaluationAssignment(
+    experimentId: string,
+    input: {
+      assignment_id: string;
+      pair_id: string;
+      case_id: string;
+      reviewer_id: string;
+      first_candidate_id: string;
+      second_candidate_id: string;
+    },
+  ): Promise<EvaluationAssignment> {
+    return request<EvaluationAssignment>(
+      `/v1/evaluations/experiments/${encodeURIComponent(experimentId)}/assignments`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+  },
+  evaluationAssignment(
+    assignmentId: string,
+    reviewerId: string,
+  ): Promise<EvaluationAssignment> {
+    const query = new URLSearchParams({ reviewer_id: reviewerId });
+    return request<EvaluationAssignment>(
+      `/v1/evaluations/assignments/${encodeURIComponent(assignmentId)}?${query.toString()}`,
+    );
+  },
+  async evaluationSample(
+    assignmentId: string,
+    sample: "sample_a" | "sample_b",
+    reviewerId: string,
+  ): Promise<Blob> {
+    const query = new URLSearchParams({ reviewer_id: reviewerId });
+    const response = await fetch(
+      `/v1/evaluations/assignments/${encodeURIComponent(assignmentId)}/samples/${sample}?${query.toString()}`,
+      { credentials: "same-origin", headers: requestHeaders({}) },
+    );
+    if (!response.ok) throw await responseError(response);
+    return response.blob();
+  },
+  submitEvaluationRating(
+    assignmentId: string,
+    input: {
+      rating_id: string;
+      reviewer_id: string;
+      source: EvaluationRatingSource;
+      reviewer_region: string | null;
+      consented: boolean;
+      preference: EvaluationPreference;
+      sample_a_scores: EvaluationRubric;
+      sample_b_scores: EvaluationRubric;
+      note: string | null;
+    },
+  ): Promise<EvaluationRatingReceipt> {
+    return request<EvaluationRatingReceipt>(
+      `/v1/evaluations/assignments/${encodeURIComponent(assignmentId)}/rating`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+  },
+  createEvaluationReport(experimentId: string, reportId: string): Promise<EvaluationReport> {
+    return request<EvaluationReport>(
+      `/v1/evaluations/experiments/${encodeURIComponent(experimentId)}/reports`,
+      { method: "POST", body: JSON.stringify({ report_id: reportId }) },
+    );
+  },
+  evaluationReports(experimentId: string): Promise<EvaluationReport[]> {
+    return request<EvaluationReport[]>(
+      `/v1/evaluations/experiments/${encodeURIComponent(experimentId)}/reports`,
+    );
   },
 };
