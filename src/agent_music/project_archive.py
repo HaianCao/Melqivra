@@ -1,18 +1,30 @@
-"""Deterministic project archive export and import."""
+"""Deterministic, bounded project archive export and atomic import."""
 
 from __future__ import annotations
 
+import io
 import json
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
+from typing import BinaryIO, cast
 
 from agent_music.domain import DocumentType, JsonObject, JsonValue, ProjectId, RevisionId, UserId
-from agent_music.project_repository import ProjectRepository, canonical_json, content_checksum
+from agent_music.project_repository import (
+    ProjectImport,
+    ProjectImportRevision,
+    ProjectImportSelection,
+    ProjectRepository,
+    canonical_json,
+    content_checksum,
+    validate_project_import,
+)
 
 ARCHIVE_VERSION = 1
 MANIFEST_NAME = "project.json"
+MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
+MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+MAX_REVISIONS = 10_000
 
 
 class InvalidProjectArchiveError(ValueError):
@@ -85,94 +97,185 @@ def import_project_archive(
     owner_id: UserId,
     source: Path,
 ) -> ProjectId:
-    """Import a validated archive, preserving identifiers, history, and checksums."""
+    """Import a bounded archive file in one repository transaction."""
 
     try:
-        with zipfile.ZipFile(source, "r") as archive:
-            names = archive.namelist()
-            if names != [MANIFEST_NAME]:
-                raise InvalidProjectArchiveError("Archive contains unexpected entries")
-            if archive.getinfo(MANIFEST_NAME).file_size > 8 * 1024 * 1024:
-                raise InvalidProjectArchiveError("Archive manifest is too large")
-            raw = archive.read(MANIFEST_NAME)
-        value = json.loads(raw)
-    except (OSError, zipfile.BadZipFile, json.JSONDecodeError) as error:
+        with source.open("rb") as stream:
+            return import_project_archive_stream(repository, owner_id=owner_id, source=stream)
+    except OSError as error:
         raise InvalidProjectArchiveError("Unreadable project archive") from error
-    if not isinstance(value, dict) or value.get("archive_version") != ARCHIVE_VERSION:
-        raise InvalidProjectArchiveError("Unsupported project archive")
-    manifest = cast(Mapping[str, JsonValue], value)
-    project_data = _object(manifest.get("project"), "project")
-    project_id = ProjectId(_string(project_data.get("id"), "project.id"))
-    repository.create_project(
+
+
+def import_project_archive_bytes(
+    repository: ProjectRepository,
+    *,
+    owner_id: UserId,
+    source: bytes,
+) -> ProjectId:
+    """Import a bounded archive payload without creating a temporary file."""
+
+    return import_project_archive_stream(
+        repository,
         owner_id=owner_id,
-        project_id=project_id,
-        title=_string(project_data.get("title"), "project.title"),
-        created_at=_number(project_data.get("created_at"), "project.created_at"),
+        source=io.BytesIO(source),
     )
-    revisions_value = manifest.get("revisions")
-    if not isinstance(revisions_value, list):
-        raise InvalidProjectArchiveError("revisions must be a list")
-    current: dict[DocumentType, RevisionId | None] = {kind: None for kind in DocumentType}
-    for item in revisions_value:
-        revision = _object(item, "revision")
-        document_type = DocumentType(_string(revision.get("document_type"), "document_type"))
-        payload_json = _string(revision.get("payload_json"), "payload_json")
-        if content_checksum(payload_json) != _string(revision.get("checksum"), "checksum"):
-            raise InvalidProjectArchiveError("Revision checksum mismatch")
-        payload = json.loads(payload_json)
-        if not isinstance(payload, dict):
-            raise InvalidProjectArchiveError("Revision payload must be an object")
-        parent = revision.get("parent_revision_id")
-        expected_parent = current[document_type]
-        if parent != (str(expected_parent) if expected_parent else None):
-            raise InvalidProjectArchiveError("Revision ancestry is not linear")
-        committed = repository.commit_revision(
-            owner_id=owner_id,
-            project_id=project_id,
-            document_type=document_type,
-            payload=cast(Mapping[str, JsonValue], payload),
-            expected_working_revision_id=expected_parent,
-            actor=_string(revision.get("actor"), "actor"),
-            reason=_string(revision.get("reason"), "reason"),
-            revision_id=RevisionId(_string(revision.get("id"), "revision.id")),
-            created_at=_number(revision.get("created_at"), "created_at"),
+
+
+def import_project_archive_stream(
+    repository: ProjectRepository,
+    *,
+    owner_id: UserId,
+    source: BinaryIO,
+) -> ProjectId:
+    """Parse and validate a portable archive completely before durable mutation."""
+
+    raw_archive = source.read(MAX_ARCHIVE_BYTES + 1)
+    if len(raw_archive) > MAX_ARCHIVE_BYTES:
+        raise InvalidProjectArchiveError("Project archive is too large")
+    project = _parse_project_archive(raw_archive)
+    repository.import_project(owner_id=owner_id, project=project)
+    return project.project_id
+
+
+def _parse_project_archive(raw_archive: bytes) -> ProjectImport:
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_archive), "r") as archive:
+            entries = archive.infolist()
+            if len(entries) != 1 or entries[0].filename != MANIFEST_NAME:
+                raise InvalidProjectArchiveError("Archive contains unexpected entries")
+            manifest_info = entries[0]
+            if manifest_info.is_dir() or manifest_info.flag_bits & 0x1:
+                raise InvalidProjectArchiveError("Archive manifest is invalid")
+            if manifest_info.file_size > MAX_MANIFEST_BYTES:
+                raise InvalidProjectArchiveError("Archive manifest is too large")
+            raw_manifest = archive.read(manifest_info)
+        value = json.loads(raw_manifest, parse_constant=_reject_json_constant)
+    except InvalidProjectArchiveError:
+        raise
+    except (UnicodeDecodeError, zipfile.BadZipFile, json.JSONDecodeError, RuntimeError) as error:
+        raise InvalidProjectArchiveError("Unreadable project archive") from error
+
+    try:
+        manifest = _exact_object(
+            value,
+            "archive",
+            {"archive_version", "project", "revisions", "selections"},
         )
-        current[document_type] = committed.id
-    selections_value = manifest.get("selections")
-    if not isinstance(selections_value, list):
-        raise InvalidProjectArchiveError("selections must be a list")
-    for item in selections_value:
-        selection = _object(item, "selection")
-        accepted = selection.get("accepted_revision_id")
-        if accepted is None:
-            continue
-        kind = DocumentType(_string(selection.get("document_type"), "document_type"))
-        working = current[kind]
-        if working is None:
-            raise InvalidProjectArchiveError("Selection has no working revision")
-        repository.accept_revision(
-            owner_id=owner_id,
-            project_id=project_id,
-            document_type=kind,
-            revision_id=RevisionId(_string(accepted, "accepted_revision_id")),
-            expected_working_revision_id=working,
+        if manifest["archive_version"] != ARCHIVE_VERSION:
+            raise InvalidProjectArchiveError("Unsupported project archive")
+        project_data = _exact_object(
+            manifest["project"],
+            "project",
+            {"id", "title", "created_at"},
         )
-    return project_id
+        revisions_value = manifest["revisions"]
+        if not isinstance(revisions_value, list):
+            raise InvalidProjectArchiveError("revisions must be a list")
+        if len(revisions_value) > MAX_REVISIONS:
+            raise InvalidProjectArchiveError("Archive contains too many revisions")
+        revisions = tuple(_parse_revision(item) for item in revisions_value)
+        selections_value = manifest["selections"]
+        if not isinstance(selections_value, list):
+            raise InvalidProjectArchiveError("selections must be a list")
+        selections = tuple(_parse_selection(item) for item in selections_value)
+        project = ProjectImport(
+            project_id=ProjectId(_string(project_data["id"], "project.id")),
+            title=_string(project_data["title"], "project.title"),
+            created_at=_number(project_data["created_at"], "project.created_at"),
+            revisions=revisions,
+            selections=selections,
+        )
+        validate_project_import(project)
+    except InvalidProjectArchiveError:
+        raise
+    except (KeyError, TypeError, ValueError) as error:
+        raise InvalidProjectArchiveError("Project archive content is invalid") from error
+    return project
 
 
-def _object(value: JsonValue | None, name: str) -> Mapping[str, JsonValue]:
-    if not isinstance(value, dict):
-        raise InvalidProjectArchiveError(f"{name} must be an object")
-    return value
+def _parse_revision(value: JsonValue) -> ProjectImportRevision:
+    revision = _exact_object(
+        value,
+        "revision",
+        {
+            "id",
+            "document_type",
+            "parent_revision_id",
+            "payload_json",
+            "checksum",
+            "actor",
+            "reason",
+            "created_at",
+        },
+    )
+    payload_json = _string(revision["payload_json"], "payload_json")
+    if content_checksum(payload_json) != _string(revision["checksum"], "checksum"):
+        raise InvalidProjectArchiveError("Revision checksum mismatch")
+    try:
+        payload = json.loads(payload_json, parse_constant=_reject_json_constant)
+    except json.JSONDecodeError as error:
+        raise InvalidProjectArchiveError("Revision payload is invalid") from error
+    if not isinstance(payload, dict):
+        raise InvalidProjectArchiveError("Revision payload must be an object")
+    typed_payload = cast(JsonObject, payload)
+    if canonical_json(typed_payload) != payload_json:
+        raise InvalidProjectArchiveError("Revision payload is not canonical")
+    parent_value = revision["parent_revision_id"]
+    parent = (
+        None if parent_value is None else RevisionId(_string(parent_value, "parent_revision_id"))
+    )
+    return ProjectImportRevision(
+        id=RevisionId(_string(revision["id"], "revision.id")),
+        document_type=DocumentType(_string(revision["document_type"], "document_type")),
+        parent_revision_id=parent,
+        payload=typed_payload,
+        actor=_string(revision["actor"], "actor"),
+        reason=_string(revision["reason"], "reason"),
+        created_at=_number(revision["created_at"], "created_at"),
+    )
 
 
-def _string(value: JsonValue | None, name: str) -> str:
-    if not isinstance(value, str) or not value:
+def _parse_selection(value: JsonValue) -> ProjectImportSelection:
+    selection = _exact_object(
+        value,
+        "selection",
+        {"document_type", "working_revision_id", "accepted_revision_id"},
+    )
+    accepted_value = selection["accepted_revision_id"]
+    return ProjectImportSelection(
+        document_type=DocumentType(_string(selection["document_type"], "selection.document_type")),
+        working_revision_id=RevisionId(
+            _string(selection["working_revision_id"], "working_revision_id")
+        ),
+        accepted_revision_id=(
+            None
+            if accepted_value is None
+            else RevisionId(_string(accepted_value, "accepted_revision_id"))
+        ),
+    )
+
+
+def _exact_object(
+    value: object,
+    name: str,
+    fields: set[str],
+) -> Mapping[str, JsonValue]:
+    if not isinstance(value, dict) or set(value) != fields:
+        raise InvalidProjectArchiveError(f"{name} fields are invalid")
+    return cast(Mapping[str, JsonValue], value)
+
+
+def _string(value: JsonValue, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
         raise InvalidProjectArchiveError(f"{name} must be a non-empty string")
     return value
 
 
-def _number(value: JsonValue | None, name: str) -> float:
+def _number(value: JsonValue, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise InvalidProjectArchiveError(f"{name} must be a number")
     return float(value)
+
+
+def _reject_json_constant(value: str) -> JsonValue:
+    raise InvalidProjectArchiveError(f"Non-finite JSON value is invalid: {value}")

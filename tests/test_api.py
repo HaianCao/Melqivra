@@ -7,6 +7,7 @@ import json
 import logging
 import tempfile
 import unittest
+import zipfile
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -17,10 +18,11 @@ from agent_music.api import create_app
 from agent_music.artifact_service import ArtifactDownload
 from agent_music.authentication import Principal, StaticBearerAuthenticator
 from agent_music.config import HarnessSettings
-from agent_music.domain import ArtifactId, ProjectId, UserId
+from agent_music.domain import ArtifactId, DocumentType, ProjectId, RevisionId, UserId
 from agent_music.job_store import SqliteJobStore
 from agent_music.object_store import ObjectIntegrityError
 from agent_music.observability import InMemoryServiceTelemetry
+from agent_music.project_archive import export_project_archive
 from agent_music.project_repository import SqliteProjectRepository
 from agent_music.rate_limit import InMemoryRateLimiter
 from agent_music.scheduler import GpuHarness
@@ -35,6 +37,7 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         root = Path(self.temporary.name)
+        self.root = root
         self.settings = HarnessSettings(
             database_path=root / "jobs.db",
             artifact_root=root / "artifacts",
@@ -271,6 +274,273 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 json={"title": "Allowed"},
             )
             self.assertEqual(201, accepted.status_code, accepted.text)
+
+    async def test_revision_editor_contract_preserves_history_locks_and_drafts(self) -> None:
+        project = self.project_repository.create_project(
+            owner_id=UserId("alice"),
+            title="Revision studio",
+            project_id=ProjectId("prj_revision_studio"),
+            created_at=1.0,
+        )
+        headers = self._headers("alice")
+        brief = {
+            "id": "doc_brief",
+            "concept": "A warm sunrise",
+            "audience": "general",
+            "language": "vi",
+            "genres": ["acoustic"],
+            "moods": ["hopeful"],
+            "tempo_bpm": 88,
+            "duration_seconds": 120.0,
+            "vocal": "duet",
+            "references": [],
+            "exclusions": [],
+            "user_lyrics": None,
+            "lyrics_rights": "user_original",
+            "style_description": "warm guitar",
+        }
+        empty = await self.client.get(
+            f"/v1/projects/{project.id}/documents/brief",
+            headers=headers,
+        )
+        self.assertEqual(200, empty.status_code, empty.text)
+        self.assertIsNone(empty.json()["working"])
+
+        first = await self.client.post(
+            f"/v1/projects/{project.id}/documents/brief/revisions",
+            headers=headers,
+            json={
+                "payload": brief,
+                "expected_working_revision_id": None,
+                "reason": "initial browser brief",
+            },
+        )
+        self.assertEqual(201, first.status_code, first.text)
+        first_id = str(first.json()["working_revision_id"])
+        self.assertEqual("A warm sunrise", first.json()["working"]["payload"]["concept"])
+
+        stale = await self.client.post(
+            f"/v1/projects/{project.id}/documents/brief/revisions",
+            headers=headers,
+            json={
+                "payload": {**brief, "concept": "Unsaved local draft"},
+                "expected_working_revision_id": None,
+                "reason": "stale browser edit",
+            },
+        )
+        self.assertEqual(409, stale.status_code, stale.text)
+        self.assertEqual("revision_conflict", stale.json()["error"]["code"])
+        self.assertEqual(
+            first_id,
+            stale.json()["error"]["details"]["latest_working_revision_id"],
+        )
+
+        second = await self.client.post(
+            f"/v1/projects/{project.id}/documents/brief/revisions",
+            headers=headers,
+            json={
+                "payload": {**brief, "concept": "A brighter sunrise"},
+                "expected_working_revision_id": first_id,
+                "reason": "revise browser brief",
+            },
+        )
+        self.assertEqual(201, second.status_code, second.text)
+        second_id = str(second.json()["working_revision_id"])
+        accepted = await self.client.post(
+            f"/v1/projects/{project.id}/documents/brief/accept",
+            headers=headers,
+            json={
+                "revision_id": first_id,
+                "expected_working_revision_id": second_id,
+            },
+        )
+        self.assertEqual(200, accepted.status_code, accepted.text)
+        self.assertEqual(first_id, accepted.json()["accepted_revision_id"])
+
+        restored = await self.client.post(
+            f"/v1/projects/{project.id}/documents/brief/restore",
+            headers=headers,
+            json={
+                "revision_id": first_id,
+                "expected_working_revision_id": second_id,
+                "reason": "restore reviewed brief",
+            },
+        )
+        self.assertEqual(201, restored.status_code, restored.text)
+        restored_body = restored.json()
+        self.assertEqual(3, len(restored_body["history"]))
+        self.assertEqual("A warm sunrise", restored_body["working"]["payload"]["concept"])
+        self.assertEqual(second_id, restored_body["working"]["parent_revision_id"])
+        self.assertEqual(first_id, restored_body["accepted_revision_id"])
+
+        revision = await self.client.get(
+            f"/v1/projects/{project.id}/documents/brief/revisions/{first_id}",
+            headers=headers,
+        )
+        self.assertEqual(200, revision.status_code, revision.text)
+        self.assertEqual("A warm sunrise", revision.json()["payload"]["concept"])
+        hidden = await self.client.get(
+            f"/v1/projects/{project.id}/documents/brief",
+            headers=self._headers("bob"),
+        )
+        self.assertEqual(404, hidden.status_code, hidden.text)
+
+        plan_write = await self.client.post(
+            f"/v1/projects/{project.id}/documents/generation_plan/revisions",
+            headers=headers,
+            json={
+                "payload": {"id": "doc_plan"},
+                "expected_working_revision_id": None,
+                "reason": "must stay read only",
+            },
+        )
+        self.assertEqual(409, plan_write.status_code, plan_write.text)
+        self.assertEqual("document_read_only", plan_write.json()["error"]["code"])
+
+    async def test_locked_lyrics_require_unlock_before_content_changes(self) -> None:
+        project = self.project_repository.create_project(
+            owner_id=UserId("alice"),
+            title="Locked lyrics",
+            project_id=ProjectId("prj_locked_lyrics"),
+            created_at=1.0,
+        )
+        path = f"/v1/projects/{project.id}/documents/lyrics/revisions"
+        lyrics = {
+            "id": "doc_lyrics",
+            "language": "vi",
+            "source_rights": "user_original",
+            "lines": [
+                {
+                    "id": "lin_verse_01",
+                    "section_id": "sec_verse_1",
+                    "text": "Mình đi qua đêm",
+                    "locked": True,
+                }
+            ],
+        }
+        first = await self.client.post(
+            path,
+            headers=self._headers("alice"),
+            json={
+                "payload": lyrics,
+                "expected_working_revision_id": None,
+                "reason": "initial locked lyrics",
+            },
+        )
+        self.assertEqual(201, first.status_code, first.text)
+        first_id = str(first.json()["working_revision_id"])
+        rejected = await self.client.post(
+            path,
+            headers=self._headers("alice"),
+            json={
+                "payload": {
+                    **lyrics,
+                    "lines": [{**lyrics["lines"][0], "text": "Không được đổi"}],
+                },
+                "expected_working_revision_id": first_id,
+                "reason": "change locked line",
+            },
+        )
+        self.assertEqual(422, rejected.status_code, rejected.text)
+        self.assertEqual("locked_content_changed", rejected.json()["error"]["code"])
+        unlocked = await self.client.post(
+            path,
+            headers=self._headers("alice"),
+            json={
+                "payload": {
+                    **lyrics,
+                    "lines": [{**lyrics["lines"][0], "locked": False}],
+                },
+                "expected_working_revision_id": first_id,
+                "reason": "unlock exact line",
+            },
+        )
+        self.assertEqual(201, unlocked.status_code, unlocked.text)
+
+    async def test_project_archive_import_is_atomic_and_conflict_safe(self) -> None:
+        source = SqliteProjectRepository(self.root / "archive-source.db")
+        owner = UserId("alice")
+        project = source.create_project(
+            owner_id=owner,
+            title="Imported studio",
+            project_id=ProjectId("prj_api_import"),
+            created_at=1.0,
+        )
+        revision = source.commit_revision(
+            owner_id=owner,
+            project_id=project.id,
+            document_type=DocumentType.BRIEF,
+            payload={"concept": "portable"},
+            expected_working_revision_id=None,
+            actor="user",
+            reason="archive",
+            revision_id=RevisionId("rev_api_import"),
+            created_at=2.0,
+        )
+        source.accept_revision(
+            owner_id=owner,
+            project_id=project.id,
+            document_type=DocumentType.BRIEF,
+            revision_id=revision.id,
+            expected_working_revision_id=revision.id,
+        )
+        archive_path = self.root / "api-import.melqivra"
+        export_project_archive(
+            source,
+            owner_id=owner,
+            project_id=project.id,
+            destination=archive_path,
+        )
+        source.close()
+        payload = archive_path.read_bytes()
+        imported = await self.client.post(
+            "/v1/projects/import",
+            headers={**self._headers("alice"), "Content-Type": "application/octet-stream"},
+            content=payload,
+        )
+        self.assertEqual(201, imported.status_code, imported.text)
+        self.assertEqual(str(project.id), imported.json()["project"]["id"])
+        self.assertEqual(
+            str(revision.id),
+            imported.json()["selections"][0]["accepted_revision_id"],
+        )
+
+        conflict = await self.client.post(
+            "/v1/projects/import",
+            headers={**self._headers("bob"), "Content-Type": "application/octet-stream"},
+            content=payload,
+        )
+        self.assertEqual(409, conflict.status_code, conflict.text)
+        self.assertEqual("project_import_conflict", conflict.json()["error"]["code"])
+
+        corrupt_path = self.root / "api-corrupt.melqivra"
+        with zipfile.ZipFile(corrupt_path, "w") as archive:
+            archive.writestr(
+                "project.json",
+                json.dumps(
+                    {
+                        "archive_version": 1,
+                        "project": {
+                            "id": "prj_partial_import",
+                            "title": "Partial",
+                            "created_at": 1,
+                        },
+                        "revisions": "invalid",
+                        "selections": [],
+                    }
+                ),
+            )
+        corrupt = await self.client.post(
+            "/v1/projects/import",
+            headers={**self._headers("alice"), "Content-Type": "application/octet-stream"},
+            content=corrupt_path.read_bytes(),
+        )
+        self.assertEqual(422, corrupt.status_code, corrupt.text)
+        with self.assertRaises(KeyError):
+            self.project_repository.get_project(
+                owner_id=owner,
+                project_id=ProjectId("prj_partial_import"),
+            )
 
     async def test_request_ids_authentication_and_validation_errors_are_stable(self) -> None:
         missing = await self.client.get("/v1/gpu/jobs")

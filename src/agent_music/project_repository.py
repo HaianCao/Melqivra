@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -42,12 +43,49 @@ class InvalidProjectCursorError(ValueError):
     """A project cursor is missing or does not belong to the tenant."""
 
 
+class ProjectImportConflictError(RuntimeError):
+    """An archive conflicts with existing durable project identifiers."""
+
+
 @dataclass(frozen=True, slots=True)
 class ProjectPage:
     """One stable tenant-scoped project page."""
 
     items: tuple[Project, ...]
     next_cursor: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectImportRevision:
+    """One checksum-validated revision prepared for atomic import."""
+
+    id: RevisionId
+    document_type: DocumentType
+    parent_revision_id: RevisionId | None
+    payload: JsonObject
+    actor: str
+    reason: str
+    created_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectImportSelection:
+    """Imported working and accepted pointers for one document family."""
+
+    document_type: DocumentType
+    working_revision_id: RevisionId
+    accepted_revision_id: RevisionId | None
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectImport:
+    """Fully validated project history committed as one repository transaction."""
+
+    project_id: ProjectId
+    title: str
+    created_at: float
+    revisions: tuple[ProjectImportRevision, ...]
+    selections: tuple[ProjectImportSelection, ...]
 
 
 class ProjectRepository(Protocol):
@@ -73,6 +111,8 @@ class ProjectRepository(Protocol):
         limit: int,
         cursor: str | None = None,
     ) -> ProjectPage: ...
+
+    def import_project(self, *, owner_id: UserId, project: ProjectImport) -> Project: ...
 
     def commit_revision(
         self,
@@ -139,6 +179,49 @@ def content_checksum(payload_json: str) -> str:
     """Return the revision content checksum."""
 
     return hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+
+
+def validate_project_import(project: ProjectImport) -> None:
+    """Validate a complete archive graph before any repository mutation."""
+
+    validate_identifier(str(project.project_id))
+    if not project.title.strip() or len(project.title.strip()) > 200:
+        raise ValueError("Imported project title must contain 1 to 200 characters")
+    if not math.isfinite(project.created_at) or project.created_at < 0:
+        raise ValueError("Imported project timestamp is invalid")
+
+    current: dict[DocumentType, RevisionId | None] = {kind: None for kind in DocumentType}
+    known: dict[DocumentType, set[RevisionId]] = {kind: set() for kind in DocumentType}
+    all_ids: set[RevisionId] = set()
+    for revision in project.revisions:
+        validate_identifier(str(revision.id))
+        if revision.id in all_ids:
+            raise ValueError("Imported revision IDs must be unique")
+        all_ids.add(revision.id)
+        if revision.parent_revision_id != current[revision.document_type]:
+            raise ValueError("Imported revision ancestry is not linear")
+        if not revision.actor.strip() or not revision.reason.strip():
+            raise ValueError("Imported revision actor and reason are required")
+        if not math.isfinite(revision.created_at) or revision.created_at < 0:
+            raise ValueError("Imported revision timestamp is invalid")
+        canonical_json(revision.payload)
+        known[revision.document_type].add(revision.id)
+        current[revision.document_type] = revision.id
+
+    selection_types: set[DocumentType] = set()
+    for selection in project.selections:
+        if selection.document_type in selection_types:
+            raise ValueError("Imported document selections must be unique")
+        selection_types.add(selection.document_type)
+        if selection.working_revision_id != current[selection.document_type]:
+            raise ValueError("Imported working revision does not match history")
+        if selection.accepted_revision_id is not None and (
+            selection.accepted_revision_id not in known[selection.document_type]
+        ):
+            raise ValueError("Imported accepted revision is unavailable")
+    populated_types = {kind for kind, revision_id in current.items() if revision_id is not None}
+    if selection_types != populated_types:
+        raise ValueError("Imported selections do not cover every document history")
 
 
 class SqliteProjectRepository:
@@ -328,6 +411,78 @@ class SqliteProjectRepository:
         page_rows = rows[:limit]
         next_cursor = str(page_rows[-1]["id"]) if len(rows) > limit else None
         return ProjectPage(tuple(self._row_to_project(row) for row in page_rows), next_cursor)
+
+    def import_project(self, *, owner_id: UserId, project: ProjectImport) -> Project:
+        """Commit a validated archive atomically without exposing partial history."""
+
+        validate_identifier(str(owner_id))
+        validate_project_import(project)
+        with self._lock:
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                self._connection.execute(
+                    "INSERT INTO projects(id, owner_id, title, created_at) VALUES (?, ?, ?, ?)",
+                    (
+                        str(project.project_id),
+                        str(owner_id),
+                        project.title.strip(),
+                        project.created_at,
+                    ),
+                )
+                for revision in project.revisions:
+                    payload_json = canonical_json(revision.payload)
+                    self._connection.execute(
+                        """
+                        INSERT INTO revisions(
+                            id, project_id, document_type, parent_revision_id,
+                            payload_json, actor, created_at, reason, checksum
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(revision.id),
+                            str(project.project_id),
+                            revision.document_type.value,
+                            (
+                                str(revision.parent_revision_id)
+                                if revision.parent_revision_id is not None
+                                else None
+                            ),
+                            payload_json,
+                            revision.actor.strip(),
+                            revision.created_at,
+                            revision.reason.strip(),
+                            content_checksum(payload_json),
+                        ),
+                    )
+                for selection in project.selections:
+                    self._connection.execute(
+                        """
+                        INSERT INTO project_index(
+                            project_id, document_type,
+                            working_revision_id, accepted_revision_id
+                        ) VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            str(project.project_id),
+                            selection.document_type.value,
+                            str(selection.working_revision_id),
+                            (
+                                str(selection.accepted_revision_id)
+                                if selection.accepted_revision_id is not None
+                                else None
+                            ),
+                        ),
+                    )
+                self._connection.execute("COMMIT")
+            except sqlite3.IntegrityError as error:
+                self._connection.execute("ROLLBACK")
+                raise ProjectImportConflictError(
+                    "Project archive conflicts with stored data"
+                ) from error
+            except BaseException:
+                self._connection.execute("ROLLBACK")
+                raise
+        return self.get_project(owner_id=owner_id, project_id=project.project_id)
 
     def commit_revision(
         self,

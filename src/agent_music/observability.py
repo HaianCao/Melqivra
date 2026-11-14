@@ -17,6 +17,7 @@ _JOB_ITEM = re.compile(r"^/v1/gpu/jobs/[^/]+$")
 _JOB_EVENTS = re.compile(r"^/v1/gpu/jobs/[^/]+/events$")
 _ARTIFACT_ITEM = re.compile(r"^/v1/artifacts/[^/]+$")
 _PROJECT_ITEM = re.compile(r"^/v1/projects/[^/]+$")
+_PROJECT_DOCUMENT = re.compile(r"^/v1/projects/[^/]+/documents/[^/]+(?:/.*)?$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +158,7 @@ def classify_http_route(path: str) -> str:
         "/v1/gpu/jobs": "gpu_jobs_collection",
         "/v1/operations/metrics": "operations_metrics",
         "/v1/projects": "projects_collection",
+        "/v1/projects/import": "project_import",
         "/v1/session": "session",
     }
     if path in exact:
@@ -169,6 +171,8 @@ def classify_http_route(path: str) -> str:
         return "artifact_item"
     if _PROJECT_ITEM.fullmatch(path):
         return "project_item"
+    if _PROJECT_DOCUMENT.fullmatch(path):
+        return "project_documents"
     return "unknown"
 
 
@@ -187,6 +191,8 @@ def allowed_route_classes() -> frozenset[str]:
             "openapi",
             "operations_metrics",
             "project_item",
+            "project_documents",
+            "project_import",
             "projects_collection",
             "session",
             "unknown",

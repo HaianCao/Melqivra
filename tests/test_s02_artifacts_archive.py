@@ -17,7 +17,7 @@ from agent_music.project_archive import (
     export_project_archive,
     import_project_archive,
 )
-from agent_music.project_repository import SqliteProjectRepository
+from agent_music.project_repository import ProjectImportConflictError, SqliteProjectRepository
 
 
 class ArtifactStoreTests(unittest.TestCase):
@@ -161,3 +161,105 @@ class ProjectArchiveTests(unittest.TestCase):
                     repository, owner_id=UserId("usr_alice"), source=archive_path
                 )
             repository.close()
+
+    def test_checksum_corruption_is_rejected_before_project_creation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = SqliteProjectRepository(root / "source.db")
+            target = SqliteProjectRepository(root / "target.db")
+            owner = UserId("usr_alice")
+            project = source.create_project(
+                owner_id=owner,
+                project_id=ProjectId("prj_corrupt_archive"),
+                title="Corrupt archive",
+                created_at=1.0,
+            )
+            source.commit_revision(
+                owner_id=owner,
+                project_id=project.id,
+                document_type=DocumentType.BRIEF,
+                payload={"concept": "safe"},
+                expected_working_revision_id=None,
+                actor="user",
+                reason="initial",
+                revision_id=RevisionId("rev_corrupt_archive"),
+                created_at=2.0,
+            )
+            archive_path = root / "corrupt.melqivra"
+            export_project_archive(
+                source,
+                owner_id=owner,
+                project_id=project.id,
+                destination=archive_path,
+            )
+            with zipfile.ZipFile(archive_path) as archive:
+                manifest = json.loads(archive.read("project.json"))
+            manifest["revisions"][0]["checksum"] = "0" * 64
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("project.json", json.dumps(manifest))
+
+            with self.assertRaises(InvalidProjectArchiveError):
+                import_project_archive(target, owner_id=owner, source=archive_path)
+            with self.assertRaises(KeyError):
+                target.get_project(owner_id=owner, project_id=project.id)
+            source.close()
+            target.close()
+
+    def test_import_database_conflict_rolls_back_project_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = SqliteProjectRepository(root / "source.db")
+            target = SqliteProjectRepository(root / "target.db")
+            owner = UserId("usr_alice")
+            source_project = source.create_project(
+                owner_id=owner,
+                project_id=ProjectId("prj_import_rollback"),
+                title="Rollback",
+                created_at=1.0,
+            )
+            source.commit_revision(
+                owner_id=owner,
+                project_id=source_project.id,
+                document_type=DocumentType.BRIEF,
+                payload={"concept": "source"},
+                expected_working_revision_id=None,
+                actor="user",
+                reason="initial",
+                revision_id=RevisionId("rev_shared_collision"),
+                created_at=2.0,
+            )
+            existing = target.create_project(
+                owner_id=owner,
+                project_id=ProjectId("prj_existing_archive"),
+                title="Existing",
+                created_at=1.0,
+            )
+            target.commit_revision(
+                owner_id=owner,
+                project_id=existing.id,
+                document_type=DocumentType.BRIEF,
+                payload={"concept": "existing"},
+                expected_working_revision_id=None,
+                actor="user",
+                reason="initial",
+                revision_id=RevisionId("rev_shared_collision"),
+                created_at=2.0,
+            )
+            archive_path = root / "rollback.melqivra"
+            export_project_archive(
+                source,
+                owner_id=owner,
+                project_id=source_project.id,
+                destination=archive_path,
+            )
+
+            with self.assertRaises(ProjectImportConflictError):
+                import_project_archive(target, owner_id=owner, source=archive_path)
+            with self.assertRaises(KeyError):
+                target.get_project(owner_id=owner, project_id=source_project.id)
+            self.assertEqual(
+                "Existing",
+                target.get_project(owner_id=owner, project_id=existing.id).title,
+            )
+            source.close()
+            target.close()

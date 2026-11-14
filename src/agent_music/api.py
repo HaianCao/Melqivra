@@ -29,7 +29,18 @@ from agent_music.authentication import (
     Principal,
 )
 from agent_music.config import HarnessSettings
-from agent_music.domain import ArtifactId, Project, ProjectId, ProjectIndex, UserId
+from agent_music.domain import (
+    ArtifactId,
+    DocumentType,
+    JsonObject,
+    Project,
+    ProjectId,
+    ProjectIndex,
+    Revision,
+    RevisionId,
+    UserId,
+    validate_identifier,
+)
 from agent_music.job_store import (
     InvalidJobCursorError,
     InvalidJobEventCursorError,
@@ -41,9 +52,21 @@ from agent_music.observability import (
     classify_http_route,
     resolve_trace_context,
 )
+from agent_music.project_archive import (
+    InvalidProjectArchiveError,
+    import_project_archive_bytes,
+)
+from agent_music.project_documents import (
+    DocumentValidationError,
+    LockedDocumentError,
+    ReadOnlyDocumentError,
+    normalize_editable_document,
+)
 from agent_music.project_repository import (
     InvalidProjectCursorError,
+    ProjectImportConflictError,
     ProjectRepository,
+    RevisionConflictError,
 )
 from agent_music.project_repository_factory import build_project_repository
 from agent_music.rate_limit import (
@@ -120,6 +143,7 @@ class ErrorDetail(BaseModel):
     code: str
     message: str
     request_id: str
+    details: dict[str, Any] | None = None
 
 
 class ErrorResponse(BaseModel):
@@ -195,14 +219,80 @@ class ProjectDetailResponse(BaseModel):
     selections: list[RevisionSelectionResponse]
 
 
+class RevisionSummaryResponse(BaseModel):
+    """Immutable revision metadata for history and diff selection."""
+
+    id: str
+    parent_revision_id: str | None
+    checksum: str
+    actor: str
+    reason: str
+    created_at: float
+
+
+class RevisionResponse(RevisionSummaryResponse):
+    """One verified revision and its structured document payload."""
+
+    document_type: str
+    payload: dict[str, Any]
+
+
+class DocumentStateResponse(BaseModel):
+    """Working, accepted, and historical state for one document family."""
+
+    document_type: str
+    working_revision_id: str | None
+    accepted_revision_id: str | None
+    working: RevisionResponse | None
+    accepted: RevisionResponse | None
+    history: list[RevisionSummaryResponse]
+
+
+class CommitRevisionRequest(BaseModel):
+    """Create a validated immutable working revision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    payload: dict[str, Any]
+    expected_working_revision_id: str | None
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class AcceptRevisionRequest(BaseModel):
+    """Accept one exact historical revision under an optimistic pointer check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    revision_id: str = Field(min_length=1, max_length=128)
+    expected_working_revision_id: str = Field(min_length=1, max_length=128)
+
+
+class RestoreRevisionRequest(BaseModel):
+    """Restore historical content as a new immutable working revision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    revision_id: str = Field(min_length=1, max_length=128)
+    expected_working_revision_id: str | None
+    reason: str = Field(default="restore historical revision", min_length=1, max_length=500)
+
+
 class ApiError(RuntimeError):
     """Safe public service error with a stable machine-readable code."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.details = details
 
 
 class RequestContractMiddleware:
@@ -418,6 +508,31 @@ def _serialize_project_detail(project: Project, index: ProjectIndex) -> ProjectD
     )
 
 
+def _serialize_revision_summary(revision: Revision) -> RevisionSummaryResponse:
+    return RevisionSummaryResponse(
+        id=str(revision.id),
+        parent_revision_id=(
+            str(revision.parent_revision_id) if revision.parent_revision_id is not None else None
+        ),
+        checksum=revision.checksum,
+        actor=revision.actor,
+        reason=revision.reason,
+        created_at=revision.created_at,
+    )
+
+
+def _serialize_revision(
+    repository: ProjectRepository,
+    revision: Revision,
+) -> RevisionResponse:
+    summary = _serialize_revision_summary(revision)
+    return RevisionResponse(
+        **summary.model_dump(),
+        document_type=revision.document_type.value,
+        payload=cast(dict[str, Any], repository.revision_payload(revision)),
+    )
+
+
 def create_app(
     settings: HarnessSettings | None = None,
     harness: GpuHarness | None = None,
@@ -481,7 +596,12 @@ def create_app(
     async def api_error_handler(request: Request, error: ApiError) -> JSONResponse:
         return JSONResponse(
             status_code=error.status_code,
-            content=_error_body(request, error.code, error.message),
+            content=_error_body(
+                request,
+                error.code,
+                error.message,
+                details=error.details,
+            ),
         )
 
     @app.exception_handler(RequestValidationError)
@@ -561,6 +681,111 @@ def create_app(
                 "Project service is temporarily unavailable",
             )
         return repository
+
+    def parse_document_type(value: str) -> DocumentType:
+        try:
+            return DocumentType(value)
+        except ValueError as error:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "document_not_found",
+                "Project document not found",
+            ) from error
+
+    def parse_revision_id(value: str) -> RevisionId:
+        try:
+            return RevisionId(validate_identifier(value))
+        except ValueError as error:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "revision_not_found",
+                "Project revision not found",
+            ) from error
+
+    async def load_document_state(
+        repository: ProjectRepository,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        document_type: DocumentType,
+    ) -> DocumentStateResponse:
+        try:
+            index, history = await asyncio.gather(
+                asyncio.to_thread(
+                    repository.get_index,
+                    owner_id=owner_id,
+                    project_id=project_id,
+                ),
+                asyncio.to_thread(
+                    repository.list_revisions,
+                    owner_id=owner_id,
+                    project_id=project_id,
+                    document_type=document_type,
+                ),
+            )
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        selection = next(
+            (item for item in index.selections if item.document_type is document_type),
+            None,
+        )
+        working_id = selection.working_revision_id if selection is not None else None
+        accepted_id = selection.accepted_revision_id if selection is not None else None
+        by_id = {revision.id: revision for revision in history}
+        return DocumentStateResponse(
+            document_type=document_type.value,
+            working_revision_id=str(working_id) if working_id is not None else None,
+            accepted_revision_id=str(accepted_id) if accepted_id is not None else None,
+            working=(
+                _serialize_revision(repository, by_id[working_id])
+                if working_id is not None
+                else None
+            ),
+            accepted=(
+                _serialize_revision(repository, by_id[accepted_id])
+                if accepted_id is not None
+                else None
+            ),
+            history=[_serialize_revision_summary(revision) for revision in reversed(history)],
+        )
+
+    async def revision_conflict_error(
+        repository: ProjectRepository,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        document_type: DocumentType,
+    ) -> ApiError:
+        try:
+            index = await asyncio.to_thread(
+                repository.get_index,
+                owner_id=owner_id,
+                project_id=project_id,
+            )
+        except KeyError:
+            return ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            )
+        selection = next(
+            (item for item in index.selections if item.document_type is document_type),
+            None,
+        )
+        latest = selection.working_revision_id if selection is not None else None
+        return ApiError(
+            status.HTTP_409_CONFLICT,
+            "revision_conflict",
+            "The working revision changed; the submitted draft was not saved",
+            details={
+                "document_type": document_type.value,
+                "latest_working_revision_id": str(latest) if latest is not None else None,
+            },
+        )
 
     PrincipalDependency = Annotated[Principal, Depends(get_principal)]
 
@@ -646,6 +871,57 @@ def create_app(
             next_cursor=page.next_cursor,
         )
 
+    @app.post(
+        "/v1/projects/import",
+        response_model=ProjectDetailResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            413: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def import_project(
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ProjectDetailResponse:
+        repository = get_project_repository(request)
+        archive = await request.body()
+        try:
+            project_id = await asyncio.to_thread(
+                import_project_archive_bytes,
+                repository,
+                owner_id=principal.user_id,
+                source=archive,
+            )
+        except InvalidProjectArchiveError as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_project_archive",
+                "Project archive is invalid",
+            ) from error
+        except ProjectImportConflictError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "project_import_conflict",
+                "Project archive conflicts with stored data",
+            ) from error
+        project, index = await asyncio.gather(
+            asyncio.to_thread(
+                repository.get_project,
+                owner_id=principal.user_id,
+                project_id=project_id,
+            ),
+            asyncio.to_thread(
+                repository.get_index,
+                owner_id=principal.user_id,
+                project_id=project_id,
+            ),
+        )
+        return _serialize_project_detail(project, index)
+
     @app.get(
         "/v1/projects/{project_id}",
         response_model=ProjectDetailResponse,
@@ -675,6 +951,310 @@ def create_app(
                 "Project not found",
             ) from None
         return _serialize_project_detail(project, index)
+
+    @app.get(
+        "/v1/projects/{project_id}/documents/{document_type}",
+        response_model=DocumentStateResponse,
+        responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+    async def get_document(
+        project_id: str,
+        document_type: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> DocumentStateResponse:
+        return await load_document_state(
+            get_project_repository(request),
+            owner_id=principal.user_id,
+            project_id=ProjectId(project_id),
+            document_type=parse_document_type(document_type),
+        )
+
+    @app.get(
+        "/v1/projects/{project_id}/documents/{document_type}/revisions/{revision_id}",
+        response_model=RevisionResponse,
+        responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+    async def get_document_revision(
+        project_id: str,
+        document_type: str,
+        revision_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> RevisionResponse:
+        repository = get_project_repository(request)
+        resolved_type = parse_document_type(document_type)
+        try:
+            revision = await asyncio.to_thread(
+                repository.get_revision,
+                owner_id=principal.user_id,
+                project_id=ProjectId(project_id),
+                revision_id=parse_revision_id(revision_id),
+            )
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "revision_not_found",
+                "Project revision not found",
+            ) from None
+        if revision.document_type is not resolved_type:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "revision_not_found",
+                "Project revision not found",
+            )
+        return _serialize_revision(repository, revision)
+
+    @app.post(
+        "/v1/projects/{project_id}/documents/{document_type}/revisions",
+        response_model=DocumentStateResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def commit_document_revision(
+        project_id: str,
+        document_type: str,
+        body: CommitRevisionRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> DocumentStateResponse:
+        repository = get_project_repository(request)
+        resolved_project_id = ProjectId(project_id)
+        resolved_type = parse_document_type(document_type)
+        state = await load_document_state(
+            repository,
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            document_type=resolved_type,
+        )
+        if state.working_revision_id != body.expected_working_revision_id:
+            raise await revision_conflict_error(
+                repository,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                document_type=resolved_type,
+            )
+        current_payload = (
+            cast(JsonObject, state.working.payload) if state.working is not None else None
+        )
+        try:
+            normalized = normalize_editable_document(
+                resolved_type,
+                cast(JsonObject, body.payload),
+                current_payload=current_payload,
+            )
+        except ReadOnlyDocumentError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "document_read_only",
+                "Generation plans are read-only in the studio editor",
+            ) from error
+        except LockedDocumentError as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "locked_content_changed",
+                "A locked lyric line cannot be changed or removed",
+            ) from error
+        except DocumentValidationError as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_document",
+                "Project document validation failed",
+            ) from error
+        try:
+            await asyncio.to_thread(
+                repository.commit_revision,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                document_type=resolved_type,
+                payload=normalized,
+                expected_working_revision_id=(
+                    RevisionId(body.expected_working_revision_id)
+                    if body.expected_working_revision_id is not None
+                    else None
+                ),
+                actor=str(principal.user_id),
+                reason=body.reason,
+            )
+        except RevisionConflictError:
+            raise await revision_conflict_error(
+                repository,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                document_type=resolved_type,
+            ) from None
+        return await load_document_state(
+            repository,
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            document_type=resolved_type,
+        )
+
+    @app.post(
+        "/v1/projects/{project_id}/documents/{document_type}/accept",
+        response_model=DocumentStateResponse,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def accept_document_revision(
+        project_id: str,
+        document_type: str,
+        body: AcceptRevisionRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> DocumentStateResponse:
+        repository = get_project_repository(request)
+        resolved_project_id = ProjectId(project_id)
+        resolved_type = parse_document_type(document_type)
+        try:
+            await asyncio.to_thread(
+                repository.accept_revision,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                document_type=resolved_type,
+                revision_id=parse_revision_id(body.revision_id),
+                expected_working_revision_id=parse_revision_id(body.expected_working_revision_id),
+            )
+        except RevisionConflictError:
+            raise await revision_conflict_error(
+                repository,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                document_type=resolved_type,
+            ) from None
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "revision_not_found",
+                "Project revision not found",
+            ) from None
+        return await load_document_state(
+            repository,
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            document_type=resolved_type,
+        )
+
+    @app.post(
+        "/v1/projects/{project_id}/documents/{document_type}/restore",
+        response_model=DocumentStateResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def restore_document_revision(
+        project_id: str,
+        document_type: str,
+        body: RestoreRevisionRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> DocumentStateResponse:
+        repository = get_project_repository(request)
+        resolved_project_id = ProjectId(project_id)
+        resolved_type = parse_document_type(document_type)
+        state = await load_document_state(
+            repository,
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            document_type=resolved_type,
+        )
+        if state.working_revision_id != body.expected_working_revision_id:
+            raise await revision_conflict_error(
+                repository,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                document_type=resolved_type,
+            )
+        try:
+            source_revision = await asyncio.to_thread(
+                repository.get_revision,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                revision_id=parse_revision_id(body.revision_id),
+            )
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "revision_not_found",
+                "Project revision not found",
+            ) from None
+        if source_revision.document_type is not resolved_type:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "revision_not_found",
+                "Project revision not found",
+            )
+        current_payload = (
+            cast(JsonObject, state.working.payload) if state.working is not None else None
+        )
+        try:
+            normalized = normalize_editable_document(
+                resolved_type,
+                repository.revision_payload(source_revision),
+                current_payload=current_payload,
+            )
+        except ReadOnlyDocumentError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "document_read_only",
+                "Generation plans are read-only in the studio editor",
+            ) from error
+        except LockedDocumentError as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "locked_content_changed",
+                "Unlock protected lyric lines before restoring older content",
+            ) from error
+        except DocumentValidationError as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_document",
+                "Historical project document validation failed",
+            ) from error
+        try:
+            await asyncio.to_thread(
+                repository.commit_revision,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                document_type=resolved_type,
+                payload=normalized,
+                expected_working_revision_id=(
+                    RevisionId(body.expected_working_revision_id)
+                    if body.expected_working_revision_id is not None
+                    else None
+                ),
+                actor=str(principal.user_id),
+                reason=body.reason,
+            )
+        except RevisionConflictError:
+            raise await revision_conflict_error(
+                repository,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                document_type=resolved_type,
+            ) from None
+        return await load_document_state(
+            repository,
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            document_type=resolved_type,
+        )
 
     @app.get(
         "/v1/operations/metrics",
@@ -1031,9 +1611,22 @@ def create_app(
     return app
 
 
-def _error_body(request: Request, code: str, message: str) -> dict[str, dict[str, str]]:
+def _error_body(
+    request: Request,
+    code: str,
+    message: str,
+    *,
+    details: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
     request_id = getattr(request.state, "request_id", "req_unknown")
-    return {"error": {"code": code, "message": message, "request_id": request_id}}
+    error: dict[str, Any] = {
+        "code": code,
+        "message": message,
+        "request_id": request_id,
+    }
+    if details is not None:
+        error["details"] = details
+    return {"error": error}
 
 
 def _parse_event_cursor(value: str | None) -> int:
