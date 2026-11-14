@@ -1,0 +1,64 @@
+{
+  "benchmark": {
+    "checksum": "473b1294f14ad56b2d97a8c8b0eccacc9a25db5114b18b045cd90801345fdfde",
+    "coverage": {
+      "case_count": 216,
+      "code_switch_false": 162,
+      "code_switch_true": 54,
+      "genres": {
+        "acoustic-ballad": 24,
+        "cinematic": 24,
+        "electropop": 24,
+        "folk-pop": 24,
+        "hip-hop": 24,
+        "jazz-waltz": 24,
+        "pop": 24,
+        "rnb": 24,
+        "rock": 24
+      },
+      "regions": {
+        "central": 54,
+        "mixed": 54,
+        "north": 54,
+        "south": 54
+      },
+      "registers": {
+        "colloquial": 36,
+        "formal": 36,
+        "intimate": 36,
+        "poetic": 36,
+        "theatrical": 36,
+        "youth": 36
+      },
+      "subsets": {
+        "calibration": 36,
+        "development": 60,
+        "evaluation": 120
+      }
+    },
+    "dataset_id": "s10_vietnamese_briefs",
+    "version": "1.0.0"
+  },
+  "blind_assignment_samples": [
+    "sample_a",
+    "sample_b"
+  ],
+  "candidate_count": 3,
+  "claim_eligible": false,
+  "eligible_native_rating_count": 0,
+  "evidence_source": "synthetic_acceptance_only",
+  "excluded_rating_count": 1,
+  "experiment_checksum": "b68ebbe5e527cc39652b69728f3e7b326ed1886bd49a9f1bc4a95bee256785b8",
+  "gpu_or_provider_activity": false,
+  "metric_count": 6,
+  "native_speaker_quality_claim": false,
+  "repair_comparison_present": true,
+  "report_checksum": "cafd2f9bcfe544485ead64cf3cc4f9457c0caf3586cd69f46095a38f84822b7f",
+  "status": "passed",
+  "synthetic_rating_count": 1,
+  "telemetry_contains_identifiers": false,
+  "telemetry_events": [
+    "rating_submitted",
+    "report_generated"
+  ]
+}

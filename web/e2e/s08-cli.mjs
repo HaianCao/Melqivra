@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -24,6 +24,22 @@ function requestedStage() {
     throw new Error(`Unsupported acceptance stage ${stage}. Expected s08, s09, or s10.`);
   }
   return stage;
+}
+
+function requestedOutput() {
+  const argument = process.argv.find((item) => item.startsWith("--output="));
+  return argument === undefined ? null : path.resolve(process.cwd(), argument.slice("--output=".length));
+}
+
+async function writeJsonAtomic(outputPath, payload) {
+  await mkdir(path.dirname(outputPath), { recursive: true });
+  const temporary = `${outputPath}.${process.pid}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    await rename(temporary, outputPath);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 function sha256(bytes) {
@@ -238,6 +254,7 @@ async function acceptCurrentRevision(page) {
 
 async function main() {
   const stage = requestedStage();
+  const outputPath = requestedOutput();
   const stateRoot = await mkdtemp(path.join(tmpdir(), `melqivra-${stage}-cli-`));
   const apiPort = await freePort();
   const webPort = await freePort();
@@ -687,6 +704,7 @@ async function main() {
       ...(s09Evidence === null ? {} : { audio_iteration: s09Evidence }),
       ...(s10Evidence === null ? {} : { evaluation: s10Evidence }),
     };
+    if (outputPath !== null) await writeJsonAtomic(outputPath, result);
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     await context.close();
   } finally {

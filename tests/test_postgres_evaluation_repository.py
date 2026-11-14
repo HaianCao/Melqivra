@@ -26,6 +26,10 @@ from agent_music.evaluation_repository import (
     create_metric_record,
     create_report_record,
 )
+from agent_music.evaluation_telemetry import (
+    PostgresEvaluationTelemetrySink,
+    PrivacyControlledEvaluationTelemetry,
+)
 from agent_music.postgres_evaluation_repository import PostgresEvaluationRepository
 from agent_music.postgres_project_repository import PostgresProjectRepository
 
@@ -43,6 +47,7 @@ class PostgresEvaluationRepositoryTests(unittest.TestCase):
             connection.execute(
                 """
                 TRUNCATE TABLE
+                    evaluation_telemetry_events,
                     evaluation_ratings,
                     evaluation_assignments,
                     evaluation_metrics,
@@ -297,6 +302,43 @@ class PostgresEvaluationRepositoryTests(unittest.TestCase):
             )
             with self.assertRaises(EvaluationPolicyError):
                 reopened.record_metric(owner_id=self.owner, record=invalid_metric)
+        finally:
+            reopened.close()
+
+    def test_opt_in_telemetry_is_content_free_and_restart_safe(self) -> None:
+        sink = PostgresEvaluationTelemetrySink(POSTGRES_DSN)
+        telemetry = PrivacyControlledEvaluationTelemetry(
+            sink,
+            enabled=True,
+            wall_clock=lambda: 25.0,
+        )
+        try:
+            self.assertTrue(
+                telemetry.record(
+                    "repair_completed",
+                    {
+                        "processing_seconds": 2.5,
+                        "source_preservation": 0.99,
+                    },
+                )
+            )
+            self.assertEqual(
+                ("repair_completed",),
+                tuple(event.event_name for event in sink.list_events()),
+            )
+        finally:
+            telemetry.close()
+
+        reopened = PostgresEvaluationTelemetrySink(POSTGRES_DSN)
+        try:
+            events = reopened.list_events()
+            self.assertEqual(1, len(events))
+            self.assertEqual(
+                {"processing_seconds": 2.5, "source_preservation": 0.99},
+                events[0].measurements,
+            )
+            self.assertNotIn(str(self.owner), repr(events))
+            self.assertNotIn(self.spec.experiment_id, repr(events))
         finally:
             reopened.close()
 
