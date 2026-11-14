@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+import math
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Protocol
 
 from agent_music.agent_harness import (
@@ -24,7 +26,7 @@ from agent_music.chat_repository import (
     ChatTurnClaim,
     StaleChatLeaseError,
 )
-from agent_music.domain import ProjectId, UserId
+from agent_music.domain import JsonValue, ProjectId, UserId
 
 
 class ChatExecutor(Protocol):
@@ -80,12 +82,24 @@ class ChatService:
         executor: ChatExecutor | None = None,
         *,
         lease_seconds: float = 300.0,
+        stream_chunk_chars: int = 80,
+        stream_max_chunks: int = 24,
+        stream_interval_seconds: float = 0.08,
+        sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("Chat lease duration must be positive")
+        if stream_chunk_chars <= 0 or stream_max_chunks <= 0:
+            raise ValueError("Chat response stream bounds must be positive")
+        if not math.isfinite(stream_interval_seconds) or stream_interval_seconds < 0:
+            raise ValueError("Chat response stream interval cannot be negative")
         self._repository = repository
         self._executor = executor or UnavailableChatExecutor()
         self._lease_seconds = lease_seconds
+        self._stream_chunk_chars = stream_chunk_chars
+        self._stream_max_chunks = stream_max_chunks
+        self._stream_interval_seconds = stream_interval_seconds
+        self._sleeper = sleeper
 
     def open_conversation(
         self,
@@ -164,13 +178,21 @@ class ChatService:
                 is_cancelled=is_cancelled,
             ):
                 event_type = ChatEventKind(event.kind.value)
-                assistant_content: str | None = None
                 if event.kind is EventKind.TEXT:
                     text = event.data.get("text")
                     if not isinstance(text, str) or not text.strip():
                         raise PlannerError("Planner returned an empty final response")
-                    assistant_content = text
+                    self._publish_text_response(
+                        owner_id=owner_id,
+                        project_id=project_id,
+                        user_turn_id=user_turn_id,
+                        lease_token=lease_token,
+                        text=text,
+                        final_payload=event.data,
+                        is_cancelled=is_cancelled,
+                    )
                     emitted_text = True
+                    continue
                 self._repository.append_event(
                     owner_id=owner_id,
                     project_id=project_id,
@@ -179,7 +201,6 @@ class ChatService:
                     event_type=event_type,
                     payload=event.data,
                     lease_seconds=self._lease_seconds,
-                    assistant_content=assistant_content,
                 )
             if not emitted_text:
                 self._append_safe_event(
@@ -296,3 +317,53 @@ class ChatService:
             )
         except StaleChatLeaseError:
             return None
+
+    def _publish_text_response(
+        self,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        user_turn_id: str,
+        lease_token: str,
+        text: str,
+        final_payload: Mapping[str, JsonValue],
+        is_cancelled: Callable[[], bool],
+    ) -> None:
+        """Publish replayable response deltas before the authoritative final turn."""
+
+        chunks = _response_chunks(
+            text,
+            target_chars=self._stream_chunk_chars,
+            max_chunks=self._stream_max_chunks,
+        )
+        for index, chunk in enumerate(chunks, start=1):
+            if is_cancelled():
+                raise AgentCancelledError("Agent execution cancelled")
+            self._repository.append_event(
+                owner_id=owner_id,
+                project_id=project_id,
+                user_turn_id=user_turn_id,
+                lease_token=lease_token,
+                event_type=ChatEventKind.TEXT_DELTA,
+                payload={"text": chunk, "stream_id": user_turn_id, "index": index},
+                lease_seconds=self._lease_seconds,
+            )
+            if self._stream_interval_seconds > 0:
+                self._sleeper(self._stream_interval_seconds)
+        if is_cancelled():
+            raise AgentCancelledError("Agent execution cancelled")
+        self._repository.append_event(
+            owner_id=owner_id,
+            project_id=project_id,
+            user_turn_id=user_turn_id,
+            lease_token=lease_token,
+            event_type=ChatEventKind.TEXT,
+            payload={**final_payload, "stream_id": user_turn_id},
+            lease_seconds=self._lease_seconds,
+            assistant_content=text,
+        )
+
+
+def _response_chunks(text: str, *, target_chars: int, max_chunks: int) -> tuple[str, ...]:
+    chunk_chars = max(target_chars, math.ceil(len(text) / max_chunks))
+    return tuple(text[index : index + chunk_chars] for index in range(0, len(text), chunk_chars))

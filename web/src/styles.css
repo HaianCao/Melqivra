@@ -779,8 +779,13 @@ select {
   background: #2a211b;
 }
 
-.chat-message.text {
+.chat-message.text,
+.chat-message.text_delta {
   justify-self: start;
+}
+
+.chat-message.text_delta {
+  border-color: #6787a3;
 }
 
 .chat-message-meta,

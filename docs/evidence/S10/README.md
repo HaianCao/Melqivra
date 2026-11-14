@@ -279,3 +279,36 @@ at desktop and 390 px with zero axe violations, browser errors, or horizontal
 overflow. No GPU, provider, or paid activity occurred.
 
 Updated machine-readable evidence: `browser-acceptance-results.json`.
+
+## Durable agent response streaming and keyboard submission
+
+The chat service now publishes the safe final assistant response as bounded,
+ordered `text_delta` events under the existing fenced turn lease. Planner tool
+reasoning remains private. Each delta is durable and replayable across refresh;
+the browser coalesces matching deltas into one live Markdown message, then
+replaces that partial rendering with the authoritative final `text` event. Only
+the final event creates an assistant history turn. Cancellation is checked
+between chunks, so an interrupted response retains its partial replay plus the
+existing recovery card without inventing a completed assistant turn.
+
+PostgreSQL migration `0013_alter_chat_event_types.sql` adds `text_delta` to the
+checked immutable event family, matching SQLite replay behavior. Active-turn
+polling is 100 ms so the progressive response is visible without changing tool,
+revision, approval, or project authority.
+
+The composer now sends with Enter. Shift+Enter inserts a new line, existing
+Ctrl/Command+Enter behavior remains compatible, and Enter is ignored during IME
+composition so Vietnamese input is not submitted prematurely. The one-to-three
+line adaptive-height contract remains unchanged.
+
+The complete gate discovers 396 tests: 350 pass and 46 expected infrastructure
+tests skip. Ruff and strict mypy pass on 115 source files; critical
+scheduler/job-store coverage remains 87%; wheel/sdist and dependency audits
+pass. PostgreSQL 17 passes all 46 migration and adapter contracts. The
+fresh-install web gate passes 16 component/accessibility tests, typecheck,
+production build, and high-severity audit. Chrome 157 observes a partial durable
+response before finalization and verifies Enter submission at 1440 x 1000 and
+390 x 844 with 29 axe rules, zero violations, zero browser errors, and no
+horizontal overflow. No provider, GPU, or paid activity occurred.
+
+Updated machine-readable evidence: `browser-acceptance-results.json`.

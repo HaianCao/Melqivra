@@ -105,6 +105,11 @@ POSTGRES_MIGRATIONS = (
         name="project_lifecycle",
         resource="migrations/postgresql/0012_add_project_lifecycle.sql",
     ),
+    PostgresMigration(
+        version=13,
+        name="chat_event_types",
+        resource="migrations/postgresql/0013_alter_chat_event_types.sql",
+    ),
 )
 
 

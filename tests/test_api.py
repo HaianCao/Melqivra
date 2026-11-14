@@ -1305,13 +1305,24 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 "result",
                 "warning",
                 "error",
+                "text_delta",
                 "text",
             ],
             [event["event_type"] for event in replayed_events],
         )
         self.assertEqual(
-            list(range(1, 9)),
+            list(range(1, 10)),
             [event["sequence"] for event in replayed_events],
+        )
+        final_payload = cast(dict[str, object], replayed_events[-1]["payload"])
+        delta_payloads = [
+            cast(dict[str, object], event["payload"])
+            for event in replayed_events
+            if event["event_type"] == "text_delta"
+        ]
+        self.assertEqual(
+            final_payload["text"],
+            "".join(str(payload["text"]) for payload in delta_payloads),
         )
         duplicate = await self.client.post(
             f"/v1/projects/{project.id}/chat/messages",

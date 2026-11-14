@@ -78,6 +78,15 @@ class SqliteChatRepositoryTests(unittest.TestCase):
             project_id=self.project_id,
             user_turn_id=claim.turn.id,
             lease_token=claim.lease_token,
+            event_type=ChatEventKind.TEXT_DELTA,
+            payload={"text": "I prepared ", "stream_id": claim.turn.id, "index": 1},
+            lease_seconds=60.0,
+        )
+        repository.append_event(
+            owner_id=self.alice,
+            project_id=self.project_id,
+            user_turn_id=claim.turn.id,
+            lease_token=claim.lease_token,
             event_type=ChatEventKind.TEXT,
             payload={"text": "I prepared a revision-backed diff."},
             lease_seconds=60.0,
@@ -111,11 +120,12 @@ class SqliteChatRepositoryTests(unittest.TestCase):
                 "result",
                 "warning",
                 "error",
+                "text_delta",
                 "text",
             ],
             [event.event_type.value for event in events],
         )
-        self.assertEqual(list(range(1, 9)), [event.sequence for event in events])
+        self.assertEqual(list(range(1, 10)), [event.sequence for event in events])
         self.assertIn("locked lines", str(events[0].payload["text"]))
 
     def test_message_idempotency_active_turn_and_tenant_non_disclosure(self) -> None:

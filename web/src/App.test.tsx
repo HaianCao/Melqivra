@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -358,7 +358,10 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   expect(composer.style.overflowY).toBe("hidden");
   expect(Number.parseFloat(composer.style.height)).toBe(singleLineHeight);
   await user.type(composer, "Brighten the final chorus.");
-  await user.click(screen.getByRole("button", { name: "Send message" }));
+  fireEvent.keyDown(composer, { key: "Enter", shiftKey: true });
+  fireEvent.keyDown(composer, { key: "Enter", isComposing: true });
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  fireEvent.keyDown(composer, { key: "Enter" });
   expect(await screen.findByText("revision-backed", { selector: "strong" })).not.toBeNull();
   expect(screen.getByText("safe emphasis", { selector: "em" })).not.toBeNull();
   expect(screen.getByText("Review the exact diff.", { selector: "li" })).not.toBeNull();
@@ -373,6 +376,76 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   expect(
     (await axe(container, { rules: { "color-contrast": { enabled: false } } })).violations,
   ).toEqual([]);
+});
+
+it("coalesces durable response deltas and replaces them with the final reply", async () => {
+  window.history.replaceState({}, "", "/?project=prj_one&view=chat");
+  const activeConversation = {
+    id: "cnv_one",
+    project_id: lantern.id,
+    active_turn_id: "turn_stream",
+    cancel_requested: false,
+    last_event_sequence: 3,
+    created_at: 1,
+    updated_at: 3,
+  };
+  let resolveFinal: ((response: Response) => void) | undefined;
+  const finalPage = new Promise<Response>((resolve) => {
+    resolveFinal = resolve;
+  });
+  const fetchMock = vi.fn<typeof fetch>();
+  fetchMock
+    .mockResolvedValueOnce(
+      jsonResponse({
+        user_id: "usr_local",
+        subject: "usr_local",
+        authentication_method: "development_header",
+        csrf_token: "csrf-stream",
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse({ items: [lantern], next_cursor: null }))
+    .mockResolvedValueOnce(jsonResponse({ project: lantern, selections: [] }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        conversation: activeConversation,
+        items: [
+          chatEvent(1, "user_message", { text: "Stream the response." }),
+          chatEvent(2, "text_delta", { text: "A durable ", stream_id: "turn_stream" }),
+          chatEvent(3, "text_delta", { text: "partial reply", stream_id: "turn_stream" }),
+        ],
+        next_cursor: null,
+      }),
+    )
+    .mockReturnValueOnce(finalPage);
+  stubStudioFetch(fetchMock);
+  render(<App />);
+
+  const streaming = await screen.findByLabelText("Melqivra streaming message");
+  expect(streaming.textContent).toContain("A durable partial reply");
+  expect(screen.getAllByLabelText("Melqivra streaming message")).toHaveLength(1);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
+  resolveFinal?.(
+    jsonResponse({
+      conversation: {
+        ...activeConversation,
+        active_turn_id: null,
+        last_event_sequence: 4,
+        updated_at: 4,
+      },
+      items: [
+        chatEvent(4, "text", {
+          text: "A durable complete reply.",
+          stream_id: "turn_stream",
+        }),
+      ],
+      next_cursor: null,
+    }),
+  );
+
+  expect(await screen.findByText("A durable complete reply.")).not.toBeNull();
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Melqivra streaming message")).toBeNull(),
+  );
 });
 
 it("approves an exact generation contract and recovers failed queue state", async () => {

@@ -81,7 +81,12 @@ class ChatServiceTests(unittest.TestCase):
 
     def test_agent_cards_are_durable_but_do_not_mutate_project_authority(self) -> None:
         executor = _CardExecutor()
-        service = ChatService(self.chats, executor)
+        service = ChatService(
+            self.chats,
+            executor,
+            stream_chunk_chars=12,
+            stream_interval_seconds=0,
+        )
         claim = service.submit(
             owner_id=self.owner,
             project_id=self.project_id,
@@ -100,6 +105,7 @@ class ChatServiceTests(unittest.TestCase):
             after_sequence=0,
             limit=100,
         ).items
+        event_types = [event.event_type for event in events]
         self.assertEqual(
             [
                 ChatEventKind.USER_MESSAGE,
@@ -109,9 +115,25 @@ class ChatServiceTests(unittest.TestCase):
                 ChatEventKind.RESULT,
                 ChatEventKind.WARNING,
                 ChatEventKind.ERROR,
-                ChatEventKind.TEXT,
             ],
-            [event.event_type for event in events],
+            event_types[:7],
+        )
+        self.assertEqual(ChatEventKind.TEXT, event_types[-1])
+        deltas = [event for event in events if event.event_type is ChatEventKind.TEXT_DELTA]
+        self.assertGreater(len(deltas), 1)
+        self.assertEqual(
+            "The proposed change is ready for review.",
+            "".join(str(event.payload["text"]) for event in deltas),
+        )
+        self.assertEqual(
+            ["user", "assistant"],
+            [
+                turn.role.value
+                for turn in self.chats.list_turns(
+                    owner_id=self.owner,
+                    project_id=self.project_id,
+                )
+            ],
         )
         self.assertIn("delete everything", executor.messages[-1].content)
         self.assertEqual(claim.turn.id, executor.context.turn_id)
@@ -151,6 +173,55 @@ class ChatServiceTests(unittest.TestCase):
         ).items
         self.assertEqual(ChatEventKind.RECOVERY, events[-1].event_type)
         self.assertEqual("response_cancelled", events[-1].payload["code"])
+
+    def test_cancellation_during_text_stream_keeps_partial_deltas_without_history_turn(
+        self,
+    ) -> None:
+        active_turn: dict[str, str] = {}
+
+        def cancel_after_first_chunk(_: float) -> None:
+            self.chats.request_cancel(
+                owner_id=self.owner,
+                project_id=self.project_id,
+                user_turn_id=active_turn["id"],
+            )
+
+        service = ChatService(
+            self.chats,
+            _CardExecutor(),
+            stream_chunk_chars=10,
+            stream_interval_seconds=0.01,
+            sleeper=cancel_after_first_chunk,
+        )
+        claim = service.submit(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            content="Cancel during the streamed response",
+            client_message_id="msg_cancel_stream",
+        )
+        active_turn["id"] = claim.turn.id
+        service.execute_turn(owner_id=self.owner, project_id=self.project_id, claim=claim)
+
+        events = service.replay(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            after_sequence=0,
+            limit=100,
+        ).items
+        deltas = [event for event in events if event.event_type is ChatEventKind.TEXT_DELTA]
+        self.assertEqual(1, len(deltas))
+        self.assertEqual(ChatEventKind.RECOVERY, events[-1].event_type)
+        self.assertNotIn(ChatEventKind.TEXT, [event.event_type for event in events])
+        self.assertEqual(
+            ["user"],
+            [
+                turn.role.value
+                for turn in self.chats.list_turns(
+                    owner_id=self.owner,
+                    project_id=self.project_id,
+                )
+            ],
+        )
 
 
 if __name__ == "__main__":
