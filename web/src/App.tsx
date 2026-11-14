@@ -18,6 +18,9 @@ import type {
   DocumentType,
   GenerationCandidate,
   GenerationOverview,
+  AudioEditOperation,
+  IterationCandidate,
+  IterationReviewInput,
   Job,
   JobEvent,
   JsonObject,
@@ -26,11 +29,12 @@ import type {
   Revision,
   RunnerSnapshot,
   Session,
+  TakeEditContext,
 } from "./types";
 
 type LoadState = "loading" | "ready" | "error";
 type DocumentLoadState = "loading" | "ready" | "error";
-type WorkspaceMode = "chat" | "documents" | "generation";
+type WorkspaceMode = "chat" | "documents" | "generation" | "iterate";
 
 const documentTypes: DocumentType[] = ["brief", "blueprint", "lyrics", "generation_plan"];
 const documentNames: Record<DocumentType, string> = {
@@ -64,7 +68,7 @@ function selectedDocumentFromUrl(): DocumentType {
 
 function selectedViewFromUrl(): WorkspaceMode {
   const view = new URLSearchParams(window.location.search).get("view");
-  if (view === "documents" || view === "generation") return view;
+  if (view === "documents" || view === "generation" || view === "iterate") return view;
   return "chat";
 }
 
@@ -1189,6 +1193,439 @@ function GenerationStudio({
   );
 }
 
+const editOperations: { value: AudioEditOperation; label: string }[] = [
+  { value: "regenerate_section", label: "Regenerate selected section" },
+  { value: "repaint", label: "Repaint selected range" },
+  { value: "extend", label: "Extend from the source boundary" },
+  { value: "reference", label: "Guide selected range from another take" },
+];
+
+function iterationRequestProject(job: Job): string | null {
+  const request = job.payload.iteration_request;
+  if (typeof request !== "object" || request === null || Array.isArray(request)) return null;
+  return typeof request.project_id === "string" ? request.project_id : null;
+}
+
+function manifestRms(take: ProjectTake | null): number | null {
+  const audio = take?.manifest.audio;
+  if (typeof audio !== "object" || audio === null || Array.isArray(audio)) return null;
+  return typeof audio.rms_dbfs === "number" ? audio.rms_dbfs : null;
+}
+
+function IterationStudio({
+  project,
+  announce,
+  onOpenGeneration,
+}: {
+  project: Project;
+  announce: (message: string) => void;
+  onOpenGeneration: () => void;
+}) {
+  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [takes, setTakes] = useState<ProjectTake[]>([]);
+  const [sourceTakeId, setSourceTakeId] = useState<string | null>(null);
+  const [referenceTakeId, setReferenceTakeId] = useState<string | null>(null);
+  const [context, setContext] = useState<TakeEditContext | null>(null);
+  const [operation, setOperation] = useState<AudioEditOperation>("regenerate_section");
+  const [startSeconds, setStartSeconds] = useState(0);
+  const [endSeconds, setEndSeconds] = useState(1);
+  const [sectionId, setSectionId] = useState<string | null>(null);
+  const [instruction, setInstruction] = useState("Make this section brighter and more energetic.");
+  const [seed, setSeed] = useState(90210);
+  const [candidate, setCandidate] = useState<IterationCandidate | null>(null);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [events, setEvents] = useState<JobEvent[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const loadSequence = useRef(0);
+
+  function input(): IterationReviewInput {
+    return {
+      requested_operation: operation,
+      start_seconds: startSeconds,
+      end_seconds: endSeconds,
+      section_id: sectionId,
+      instruction,
+      seed,
+      reference_take_id: operation === "reference" ? referenceTakeId : null,
+    };
+  }
+
+  async function iterationJobs(): Promise<Job[]> {
+    const collected: Job[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await studioApi.jobs(20, cursor);
+      collected.push(...page.items);
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor !== undefined);
+    return collected.filter(
+      (job) => job.kind === "music.iterate" && iterationRequestProject(job) === project.id,
+    );
+  }
+
+  async function replay(jobId: string): Promise<{ job: Job; events: JobEvent[] }> {
+    const received: JobEvent[] = [];
+    let after = "0";
+    let snapshot: Job | null = null;
+    while (true) {
+      const page = await studioApi.jobEvents(jobId, after, 50);
+      snapshot = page.job;
+      received.push(...page.items);
+      if (page.next_cursor === null) break;
+      after = page.next_cursor;
+    }
+    if (snapshot === null) throw new Error("Iteration replay returned no snapshot");
+    return { job: snapshot, events: received };
+  }
+
+  async function load(preferredJobId: string | null = selectedJobId): Promise<void> {
+    const sequence = loadSequence.current + 1;
+    loadSequence.current = sequence;
+    try {
+      const [nextTakes, nextJobs] = await Promise.all([
+        studioApi.allTakes(project.id),
+        iterationJobs(),
+      ]);
+      if (sequence !== loadSequence.current) return;
+      const sourceId = nextTakes.some((take) => take.id === sourceTakeId)
+        ? sourceTakeId
+        : nextTakes.find((take) => take.parent_take_id === null)?.id ?? nextTakes[0]?.id ?? null;
+      const selected =
+        nextJobs.find((job) => job.id === preferredJobId) ?? nextJobs.at(-1) ?? null;
+      let selectedSnapshot = selected;
+      let nextEvents: JobEvent[] = [];
+      if (selected !== null) {
+        const replayed = await replay(selected.id);
+        selectedSnapshot = replayed.job;
+        nextEvents = replayed.events;
+      }
+      setTakes(nextTakes);
+      setSourceTakeId(sourceId);
+      setReferenceTakeId((current) =>
+        nextTakes.some((take) => take.id === current && take.id !== sourceId)
+          ? current
+          : nextTakes.find((take) => take.id !== sourceId)?.id ?? null,
+      );
+      setJobs(nextJobs.map((job) => (job.id === selectedSnapshot?.id ? selectedSnapshot : job)));
+      setSelectedJobId(selectedSnapshot?.id ?? null);
+      setEvents(nextEvents);
+      setError(null);
+      setLoadState("ready");
+    } catch (failure) {
+      const message = readableError(failure);
+      setError(message);
+      setLoadState("error");
+      announce(message);
+    }
+  }
+
+  useEffect(() => {
+    setLoadState("loading");
+    setTakes([]);
+    setCandidate(null);
+    setContext(null);
+    void load(null);
+    return () => {
+      loadSequence.current += 1;
+    };
+  }, [project.id]);
+
+  useEffect(() => {
+    if (sourceTakeId === null) {
+      setContext(null);
+      return;
+    }
+    let active = true;
+    studioApi
+      .takeEditContext(project.id, sourceTakeId)
+      .then((next) => {
+        if (!active) return;
+        setContext(next);
+        const preferred =
+          next.timeline.sections.find((section) => section.name.toLowerCase().includes("chorus")) ??
+          next.timeline.sections[0];
+        if (preferred !== undefined) {
+          setStartSeconds(preferred.start_seconds);
+          setEndSeconds(preferred.end_seconds);
+          setSectionId(preferred.section_id);
+        }
+        setCandidate(null);
+      })
+      .catch((failure: unknown) => {
+        if (!active) return;
+        const message = readableError(failure);
+        setError(message);
+        announce(message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [project.id, sourceTakeId]);
+
+  const hasActiveWork = jobs.some((job) => activeJobStates.has(job.state));
+  useEffect(() => {
+    if (!hasActiveWork) return;
+    const timer = window.setInterval(() => void load(selectedJobId), 800);
+    return () => window.clearInterval(timer);
+  }, [hasActiveWork, project.id, selectedJobId]);
+
+  const selectedJob = jobs.find((job) => job.id === selectedJobId) ?? null;
+  const sourceTake = takes.find((take) => take.id === sourceTakeId) ?? null;
+  const derivedTakes = sourceTakeId === null
+    ? []
+    : takes.filter((take) => take.root_take_id === (sourceTake?.root_take_id ?? sourceTakeId));
+
+  async function review() {
+    if (sourceTakeId === null) return;
+    setBusy(true);
+    try {
+      const next = await studioApi.reviewIteration(project.id, sourceTakeId, input());
+      setCandidate(next);
+      setError(null);
+      announce(
+        next.plan.execution_mode === "local_edit"
+          ? `Focused ${next.plan.executed_operation?.replaceAll("_", " ")} review ready.`
+          : "This backend requires a separately reviewed whole-song generation.",
+      );
+    } catch (failure) {
+      const message = readableError(failure);
+      setError(message);
+      announce(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function mutate(action: () => Promise<unknown>, success: string) {
+    setBusy(true);
+    try {
+      await action();
+      announce(success);
+      await review();
+    } catch (failure) {
+      const message = readableError(failure);
+      setError(message);
+      announce(message);
+      setBusy(false);
+    }
+  }
+
+  function requestApproval() {
+    if (sourceTakeId === null || candidate?.request_checksum === null || candidate === null) return;
+    void mutate(
+      () =>
+        studioApi.proposeIterationApproval(
+          project.id,
+          sourceTakeId,
+          input(),
+          candidate.request_checksum!,
+        ),
+      "Exact focused-edit approval created.",
+    );
+  }
+
+  function decideApproval(approved: boolean) {
+    if (
+      sourceTakeId === null ||
+      candidate?.request_checksum === null ||
+      candidate?.approval === null ||
+      candidate === null
+    ) return;
+    void mutate(
+      () =>
+        studioApi.decideIterationApproval(
+          project.id,
+          sourceTakeId,
+          candidate.approval!.approval_id,
+          input(),
+          candidate.request_checksum!,
+          approved,
+        ),
+      approved ? "Focused edit approved." : "Focused edit rejected.",
+    );
+  }
+
+  async function submit() {
+    if (
+      sourceTakeId === null ||
+      candidate?.request_checksum === null ||
+      candidate?.approval?.decision !== "approved"
+    ) return;
+    setBusy(true);
+    try {
+      const job = await studioApi.submitIteration(
+        project.id,
+        sourceTakeId,
+        candidate.approval.approval_id,
+        input(),
+        candidate.request_checksum,
+      );
+      setSelectedJobId(job.id);
+      announce("Focused edit entered the durable queue.");
+      await load(job.id);
+    } catch (failure) {
+      announce(readableError(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportItem(
+    takeId: string,
+    format: "wav" | "flac" | "mp3" | "manifest" | "lrc" | "vtt",
+  ) {
+    try {
+      const exported = await studioApi.exportTake(project.id, takeId, format);
+      const url = URL.createObjectURL(exported.blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = exported.filename;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      announce(`${exported.filename} exported with checksum ${exported.checksum.slice(0, 12)}.`);
+    } catch (failure) {
+      announce(readableError(failure));
+    }
+  }
+
+  if (loadState === "loading") {
+    return <><main className="conversation iteration-workspace"><div className="editor-message">Loading immutable take lineage…</div></main><aside className="inspector" /></>;
+  }
+
+  return (
+    <>
+      <main className="conversation iteration-workspace" aria-labelledby="iteration-heading">
+        <div className="panel-heading conversation-heading">
+          <div>
+            <p className="eyebrow">Non-destructive repair</p>
+            <h2 id="iteration-heading">{project.title} · Iterate</h2>
+          </div>
+          <span className="status-chip">{context?.backend_id ?? "No source"}</span>
+        </div>
+        <div className="iteration-scroll">
+          {error !== null ? <p className="inline-error" role="alert">{error}</p> : null}
+          {takes.length === 0 ? (
+            <section className="empty-state">
+              <h3>Generate a source take first</h3>
+              <p>Focused repair always begins from an immutable published take.</p>
+              <button type="button" onClick={onOpenGeneration}>Open Generate</button>
+            </section>
+          ) : (
+            <>
+              <section className="iteration-source-card" aria-labelledby="source-heading">
+                <div className="section-heading"><div><p className="eyebrow">Immutable source</p><h3 id="source-heading">Choose the take to preserve</h3></div></div>
+                <label>Source take
+                  <select value={sourceTakeId ?? ""} onChange={(event) => setSourceTakeId(event.target.value)}>
+                    {takes.map((take) => <option key={take.id} value={take.id}>{take.id} · depth {take.lineage_depth}</option>)}
+                  </select>
+                </label>
+                <dl className="request-facts compact-facts">
+                  <div><dt>Source SHA</dt><dd><code>{sourceTake?.audio_artifact.sha256.slice(0, 16) ?? "Unavailable"}…</code></dd></div>
+                  <div><dt>Root</dt><dd>{sourceTake?.root_take_id ?? "Unavailable"}</dd></div>
+                  <div><dt>Backend pin</dt><dd>{context?.backend_revision ?? "Loading"}</dd></div>
+                </dl>
+              </section>
+
+              {context !== null ? (
+                <section className="timeline-card" aria-labelledby="timeline-heading">
+                  <div className="section-heading"><div><p className="eyebrow">Waveform & source revisions</p><h3 id="timeline-heading">Select the smallest range</h3></div></div>
+                  <div className="waveform" role="img" aria-label={`Waveform for ${sourceTakeId}`}>
+                    {context.waveform_peaks.map((peak, index) => (
+                      <span key={index} style={{ height: `${Math.max(8, peak * 100)}%` }} />
+                    ))}
+                  </div>
+                  <div className="section-range-buttons" aria-label="Timeline sections">
+                    {context.timeline.sections.map((section) => (
+                      <button
+                        key={section.section_id}
+                        type="button"
+                        aria-pressed={sectionId === section.section_id}
+                        onClick={() => {
+                          setSectionId(section.section_id);
+                          setStartSeconds(section.start_seconds);
+                          setEndSeconds(section.end_seconds);
+                          setCandidate(null);
+                        }}
+                      >
+                        <span>{section.name}</span>
+                        <small>{section.start_seconds.toFixed(1)}–{section.end_seconds.toFixed(1)}s</small>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="range-inputs">
+                    <label>Start seconds<input type="number" min={0} max={context.timeline.duration_seconds} step="0.1" value={startSeconds} onChange={(event) => { setStartSeconds(Number(event.target.value)); setSectionId(null); setCandidate(null); }} /></label>
+                    <label>End seconds<input type="number" min={0.1} max={operation === "extend" ? context.timeline.duration_seconds + 30 : context.timeline.duration_seconds} step="0.1" value={endSeconds} onChange={(event) => { setEndSeconds(Number(event.target.value)); setSectionId(null); setCandidate(null); }} /></label>
+                  </div>
+                </section>
+              ) : null}
+
+              <section className="iteration-contract-card" aria-labelledby="repair-heading">
+                <div className="section-heading"><div><p className="eyebrow">Capability negotiation</p><h3 id="repair-heading">Review the repair route</h3></div></div>
+                <label>Requested operation
+                  <select value={operation} onChange={(event) => { const next = event.target.value as AudioEditOperation; setOperation(next); if (next === "extend" && context !== null) { setStartSeconds(context.timeline.duration_seconds); setEndSeconds(context.timeline.duration_seconds + 4); setSectionId(null); } setCandidate(null); }}>
+                    {editOperations.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                  </select>
+                </label>
+                {operation === "reference" ? (
+                  <label>Reference take
+                    <select value={referenceTakeId ?? ""} onChange={(event) => { setReferenceTakeId(event.target.value); setCandidate(null); }}>
+                      {takes.filter((take) => take.id !== sourceTakeId).map((take) => <option key={take.id} value={take.id}>{take.id}</option>)}
+                    </select>
+                  </label>
+                ) : null}
+                <label>Edit instruction<textarea rows={3} maxLength={2000} value={instruction} onChange={(event) => { setInstruction(event.target.value); setCandidate(null); }} /></label>
+                <label>Seed<input type="number" min={0} value={seed} onChange={(event) => { setSeed(Number(event.target.value)); setCandidate(null); }} /></label>
+                <div className="guardrail iteration-disclosure">
+                  <strong>{context?.local_edit_available ? "Capabilities declared" : "Whole-song generation required"}</strong>
+                  <p>{context?.fallback_message}</p>
+                </div>
+                <button type="button" disabled={busy || instruction.trim().length === 0} onClick={() => void review()}>Review exact edit</button>
+              </section>
+
+              {candidate !== null ? (
+                <section className={`iteration-review ${candidate.plan.execution_mode}`} aria-labelledby="iteration-review-heading">
+                  <div><p className="eyebrow">Smallest-operation planner</p><h3 id="iteration-review-heading">{candidate.plan.executed_operation?.replaceAll("_", " ") ?? "Whole-song generation required"}</h3><p>{candidate.plan.explanation}</p></div>
+                  {candidate.request_checksum !== null ? <p className="checksum-line">Request <code>{candidate.request_checksum}</code></p> : null}
+                  {candidate.plan.execution_mode === "full_generation_required" ? <button type="button" onClick={onOpenGeneration}>Review whole-song generation</button> : (
+                    <div className="button-row">
+                      {candidate.approval === null || candidate.approval.decision === "rejected" ? <button type="button" disabled={busy} onClick={requestApproval}>Request exact approval</button> : null}
+                      {candidate.approval?.decision === "pending" ? <><button type="button" disabled={busy} onClick={() => decideApproval(true)}>Approve focused edit</button><button type="button" className="secondary-button" disabled={busy} onClick={() => decideApproval(false)}>Reject</button></> : null}
+                      {candidate.approval?.decision === "approved" ? <button type="button" disabled={busy || jobs.some((job) => job.payload.approval_id === candidate.approval?.approval_id)} onClick={() => void submit()}>Submit focused edit</button> : null}
+                    </div>
+                  )}
+                </section>
+              ) : null}
+
+              <section className="lineage-card" aria-labelledby="lineage-heading">
+                <div className="section-heading"><div><p className="eyebrow">Immutable history</p><h3 id="lineage-heading">Take lineage & exports</h3></div><button type="button" className="secondary-button" onClick={() => void load(selectedJobId)}>Refresh lineage</button></div>
+                <ol className="lineage-list">
+                  {derivedTakes.sort((a, b) => a.lineage_depth - b.lineage_depth).map((take) => (
+                    <li key={take.id} style={{ marginInlineStart: `${take.lineage_depth * 1.25}rem` }}>
+                      <div><strong>{take.id}</strong><span>{take.parent_take_id === null ? "Source" : `${take.requested_operation} → ${take.executed_operation}`}</span></div>
+                      <div className="export-buttons" aria-label={`Exports for ${take.id}`}>
+                        {(["wav", "flac", "mp3", "manifest"] as const).map((format) => <button key={format} type="button" className="text-button" onClick={() => void exportItem(take.id, format)}>{format.toUpperCase()}</button>)}
+                        {context?.timeline.alignment.eligible ? (["lrc", "vtt"] as const).map((format) => <button key={format} type="button" className="text-button" onClick={() => void exportItem(take.id, format)}>{format.toUpperCase()}</button>) : null}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+                {!context?.timeline.alignment.eligible ? <p className="field-note">LRC/VTT stay hidden because alignment confidence is below {context?.timeline.alignment.threshold ?? 0.92}.</p> : null}
+              </section>
+            </>
+          )}
+        </div>
+      </main>
+      <aside className="inspector iteration-queue" aria-labelledby="iteration-queue-heading">
+        <div className="panel-heading"><div><p className="eyebrow">Durable execution</p><h2 id="iteration-queue-heading">Repair queue</h2></div><span className="status-chip">{selectedJob?.state ?? "Idle"}</span></div>
+        {jobs.length === 0 ? <p>No focused-edit jobs yet.</p> : <ol className="job-list">{jobs.map((job) => <li key={job.id}><button type="button" className={job.id === selectedJobId ? "job-button selected" : "job-button"} onClick={() => { setSelectedJobId(job.id); void load(job.id); }}><span>{jobStateLabel(job)}</span><small>attempt {job.attempt_count}</small></button></li>)}</ol>}
+        {selectedJob !== null ? <section className="job-detail"><dl className="job-facts"><div><dt>State</dt><dd>{jobStateLabel(selectedJob)}</dd></div><div><dt>ID</dt><dd><code>{selectedJob.id}</code></dd></div></dl><div className="button-row"><button type="button" className="secondary-button" disabled={!activeJobStates.has(selectedJob.state)} onClick={() => void studioApi.cancelJob(selectedJob.id).then(() => load(selectedJob.id))}>Cancel</button><button type="button" disabled={!retryableJobStates.has(selectedJob.state)} onClick={() => void studioApi.retryJob(selectedJob.id).then((job) => load(job.id))}>Retry</button></div><h3>Durable progress</h3><ol className="event-timeline">{events.map((event) => <li key={event.sequence}><span>{eventSummary(event)}</span><small>event {event.sequence}</small></li>)}</ol></section> : null}
+      </aside>
+    </>
+  );
+}
+
 function DocumentStudio({
   project,
   announce,
@@ -1612,9 +2049,18 @@ function takeNestedText(
     : fallback;
 }
 
-function AudioTake({ take, label }: { take: ProjectTake; label: string }) {
+function AudioTake({
+  take,
+  label,
+  matchedVolume = 1,
+}: {
+  take: ProjectTake;
+  label: string;
+  matchedVolume?: number;
+}) {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const headingId = `${label.toLowerCase().replaceAll(" ", "-")}-${take.id}`;
 
   useEffect(() => {
@@ -1637,6 +2083,10 @@ function AudioTake({ take, label }: { take: ProjectTake; label: string }) {
     };
   }, [take.audio_artifact.id]);
 
+  useEffect(() => {
+    if (audioRef.current !== null) audioRef.current.volume = matchedVolume;
+  }, [audioUrl, matchedVolume]);
+
   return (
     <article className="take-comparison-card" aria-labelledby={headingId}>
       <div className="take-card-heading">
@@ -1653,8 +2103,9 @@ function AudioTake({ take, label }: { take: ProjectTake; label: string }) {
       ) : audioUrl === null ? (
         <p className="field-note">Preparing authorized audio…</p>
       ) : (
-        <audio controls preload="metadata" src={audioUrl} aria-label={`${label} ${take.id} audio`} />
+        <audio ref={audioRef} controls preload="metadata" src={audioUrl} aria-label={`${label} ${take.id} audio`} />
       )}
+      <p className="field-note">Loudness match: {Math.round(matchedVolume * 100)}% · audition never mutates a take.</p>
       <dl className="take-manifest-grid">
         <div><dt>Backend</dt><dd>{takeManifestText(take, "backend")}</dd></div>
         <div><dt>Revision</dt><dd>{takeManifestText(take, "backend_revision")}</dd></div>
@@ -1664,6 +2115,8 @@ function AudioTake({ take, label }: { take: ProjectTake; label: string }) {
         <div><dt>Format</dt><dd>{takeNestedText(take, "audio", "sample_rate_hz")} Hz · {takeNestedText(take, "audio", "channels")} ch</dd></div>
         <div><dt>Provider</dt><dd>{takeNestedText(take, "environment", "provider")}</dd></div>
         <div><dt>SHA-256</dt><dd><code>{take.audio_artifact.sha256.slice(0, 16)}…</code></dd></div>
+        <div><dt>Parent</dt><dd>{take.parent_take_id ?? "Root source"}</dd></div>
+        <div><dt>Lineage depth</dt><dd>{take.lineage_depth}</dd></div>
       </dl>
       <details>
         <summary>Full provenance manifest</summary>
@@ -1721,6 +2174,15 @@ function PlaybackDock({
 
   const first = takes.find((take) => take.id === slotA) ?? null;
   const second = takes.find((take) => take.id === slotB) ?? null;
+  const firstRms = manifestRms(first);
+  const secondRms = manifestRms(second);
+  const targetRms = firstRms === null || secondRms === null ? null : Math.min(firstRms, secondRms);
+  const firstVolume = targetRms === null || firstRms === null
+    ? 1
+    : Math.min(1, 10 ** ((targetRms - firstRms) / 20));
+  const secondVolume = targetRms === null || secondRms === null
+    ? 1
+    : Math.min(1, 10 ** ((targetRms - secondRms) / 20));
 
   return (
     <section className="playback-dock" aria-labelledby="takes-heading">
@@ -1757,8 +2219,8 @@ function PlaybackDock({
             </label>
           </div>
           <div className="take-comparison-grid">
-            {first !== null ? <AudioTake key={`a-${first.id}`} take={first} label="Take A" /> : null}
-            {second !== null ? <AudioTake key={`b-${second.id}`} take={second} label="Take B" /> : null}
+            {first !== null ? <AudioTake key={`a-${first.id}`} take={first} label="Take A" matchedVolume={firstVolume} /> : null}
+            {second !== null ? <AudioTake key={`b-${second.id}`} take={second} label="Take B" matchedVolume={secondVolume} /> : null}
           </div>
         </>
       ) : null}
@@ -1854,7 +2316,9 @@ export default function App() {
         ? "Conversation opened."
         : mode === "documents"
           ? "Project documents opened."
-          : "Generation review opened.",
+          : mode === "generation"
+            ? "Generation review opened."
+            : "Non-destructive iteration opened.",
     );
   }
 
@@ -1898,6 +2362,14 @@ export default function App() {
               onClick={() => changeWorkspaceMode("generation")}
             >
               Generate
+            </button>
+            <button
+              type="button"
+              aria-current={workspaceMode === "iterate" ? "page" : undefined}
+              className={workspaceMode === "iterate" ? "selected" : ""}
+              onClick={() => changeWorkspaceMode("iterate")}
+            >
+              Iterate
             </button>
           </nav>
         ) : null}
@@ -1945,12 +2417,19 @@ export default function App() {
             />
           ) : workspaceMode === "documents" ? (
             <DocumentStudio key={selected.id} project={selected} announce={setAnnouncement} />
-          ) : (
+          ) : workspaceMode === "generation" ? (
             <GenerationStudio
               key={`generation-${selected.id}`}
               project={selected}
               announce={setAnnouncement}
               onOpenDocuments={() => changeWorkspaceMode("documents")}
+            />
+          ) : (
+            <IterationStudio
+              key={`iteration-${selected.id}`}
+              project={selected}
+              announce={setAnnouncement}
+              onOpenGeneration={() => changeWorkspaceMode("generation")}
             />
           )}
           <PlaybackDock project={selected} announce={setAnnouncement} />

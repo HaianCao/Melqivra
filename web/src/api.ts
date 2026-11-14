@@ -7,6 +7,8 @@ import type {
   DocumentState,
   DocumentType,
   GenerationOverview,
+  IterationCandidate,
+  IterationReviewInput,
   Job,
   JobEventPage,
   JobPage,
@@ -20,6 +22,8 @@ import type {
   RunnerSnapshot,
   Session,
   TakePage,
+  TakeEditContext,
+  TakeExport,
 } from "./types";
 
 export class ApiError extends Error {
@@ -335,5 +339,92 @@ export const studioApi = {
     });
     if (!response.ok) throw await responseError(response);
     return response.blob();
+  },
+  takeEditContext(projectId: string, takeId: string): Promise<TakeEditContext> {
+    return request<TakeEditContext>(
+      `/v1/projects/${encodeURIComponent(projectId)}/takes/${encodeURIComponent(takeId)}/edit-context`,
+    );
+  },
+  reviewIteration(
+    projectId: string,
+    takeId: string,
+    input: IterationReviewInput,
+  ): Promise<IterationCandidate> {
+    return request<IterationCandidate>(
+      `/v1/projects/${encodeURIComponent(projectId)}/takes/${encodeURIComponent(takeId)}/iterations/review`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+  },
+  proposeIterationApproval(
+    projectId: string,
+    takeId: string,
+    input: IterationReviewInput,
+    requestChecksum: string,
+  ): Promise<Approval> {
+    return request<Approval>(
+      `/v1/projects/${encodeURIComponent(projectId)}/takes/${encodeURIComponent(takeId)}/iterations/approvals`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ...input, request_checksum: requestChecksum }),
+      },
+    );
+  },
+  decideIterationApproval(
+    projectId: string,
+    takeId: string,
+    approvalId: string,
+    input: IterationReviewInput,
+    requestChecksum: string,
+    approved: boolean,
+  ): Promise<Approval> {
+    return request<Approval>(
+      `/v1/projects/${encodeURIComponent(projectId)}/takes/${encodeURIComponent(takeId)}/iterations/approvals/${encodeURIComponent(approvalId)}/decision`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...input,
+          request_checksum: requestChecksum,
+          approved,
+        }),
+      },
+    );
+  },
+  submitIteration(
+    projectId: string,
+    takeId: string,
+    approvalId: string,
+    input: IterationReviewInput,
+    requestChecksum: string,
+  ): Promise<Job> {
+    return request<Job>(
+      `/v1/projects/${encodeURIComponent(projectId)}/takes/${encodeURIComponent(takeId)}/iterations/jobs`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...input,
+          request_checksum: requestChecksum,
+          approval_id: approvalId,
+        }),
+      },
+    );
+  },
+  async exportTake(
+    projectId: string,
+    takeId: string,
+    format: "wav" | "flac" | "mp3" | "manifest" | "lrc" | "vtt",
+  ): Promise<TakeExport> {
+    const response = await fetch(
+      `/v1/projects/${encodeURIComponent(projectId)}/takes/${encodeURIComponent(takeId)}/export?format=${format}`,
+      { credentials: "same-origin", headers: requestHeaders({}) },
+    );
+    if (!response.ok) throw await responseError(response);
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(disposition);
+    return {
+      blob: await response.blob(),
+      checksum: response.headers.get("X-Export-SHA256") ?? "",
+      manifestArtifactId: response.headers.get("X-Provenance-Manifest-ID") ?? "",
+      filename: match?.[1] ?? `${takeId}.${format === "manifest" ? "json" : format}`,
+    };
   },
 };
