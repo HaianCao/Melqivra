@@ -613,6 +613,47 @@ function chatValue(event: ChatEvent, key: string, fallback = "Unavailable"): str
     : fallback;
 }
 
+function chatStreamId(event: ChatEvent): string | null {
+  const streamId = event.payload.stream_id;
+  if (typeof streamId === "string") return streamId;
+  return event.event_type === "text_delta" ? event.turn_id : null;
+}
+
+function coalesceChatEvents(events: ChatEvent[]): ChatEvent[] {
+  const completedStreams = new Set(
+    events
+      .filter((event) => event.event_type === "text")
+      .map(chatStreamId)
+      .filter((streamId): streamId is string => streamId !== null),
+  );
+  const visible: ChatEvent[] = [];
+  const streamingIndexes = new Map<string, number>();
+  for (const event of events) {
+    if (event.event_type !== "text_delta") {
+      visible.push(event);
+      continue;
+    }
+    const streamId = chatStreamId(event);
+    if (streamId === null || completedStreams.has(streamId)) continue;
+    const chunk = chatValue(event, "text", "");
+    const existingIndex = streamingIndexes.get(streamId);
+    if (existingIndex === undefined) {
+      streamingIndexes.set(streamId, visible.length);
+      visible.push(event);
+      continue;
+    }
+    const existing = visible[existingIndex];
+    visible[existingIndex] = {
+      ...existing,
+      payload: {
+        ...existing.payload,
+        text: `${chatValue(existing, "text", "")}${chunk}`,
+      },
+    };
+  }
+  return visible;
+}
+
 function ChatEventCard({
   event,
   onOpenDocuments,
@@ -620,15 +661,24 @@ function ChatEventCard({
   event: ChatEvent;
   onOpenDocuments: () => void;
 }) {
-  if (event.event_type === "user_message" || event.event_type === "text") {
+  if (
+    event.event_type === "user_message"
+    || event.event_type === "text"
+    || event.event_type === "text_delta"
+  ) {
     const speaker = event.event_type === "user_message" ? "You" : "Melqivra";
+    const streaming = event.event_type === "text_delta";
     return (
-      <article className={`chat-message ${event.event_type}`} aria-label={`${speaker} message`}>
+      <article
+        className={`chat-message ${event.event_type}`}
+        aria-label={streaming ? "Melqivra streaming message" : `${speaker} message`}
+        aria-live={streaming ? "polite" : undefined}
+      >
         <div className="chat-message-meta">
           <strong>{speaker}</strong>
-          <span>#{event.sequence}</span>
+          <span>{streaming ? "Streaming…" : `#${event.sequence}`}</span>
         </div>
-        {event.event_type === "text" ? (
+        {event.event_type === "text" || streaming ? (
           <div className="chat-markdown">
             <Markdown skipHtml>{chatValue(event, "text", "No text was returned.")}</Markdown>
           </div>
@@ -639,7 +689,10 @@ function ChatEventCard({
     );
   }
 
-  const titles: Record<Exclude<ChatEvent["event_type"], "user_message" | "text">, string> = {
+  const titles: Record<
+    Exclude<ChatEvent["event_type"], "user_message" | "text" | "text_delta">,
+    string
+  > = {
     proposal: "Tool call proposed",
     diff: "Revision-backed diff",
     approval: "Approval required",
@@ -822,7 +875,7 @@ function ChatStudio({
     if (conversation?.active_turn_id === null || conversation === null) return;
     const timer = window.setInterval(() => {
       void replay(cursor.current).catch(() => undefined);
-    }, 700);
+    }, 100);
     return () => window.clearInterval(timer);
   }, [conversation?.active_turn_id, project.id]);
 
@@ -866,13 +919,13 @@ function ChatStudio({
   }
 
   function composerShortcut(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-      event.preventDefault();
-      event.currentTarget.form?.requestSubmit();
-    }
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.currentTarget.form?.requestSubmit();
   }
 
   const active = conversation?.active_turn_id !== null && conversation !== null;
+  const visibleEvents = coalesceChatEvents(events);
   return (
     <main className="conversation chat-workspace" aria-labelledby="chat-heading">
         <div className="panel-heading conversation-heading">
@@ -908,7 +961,7 @@ function ChatStudio({
             </div>
           ) : (
             <div className="chat-events">
-              {events.map((event) => (
+              {visibleEvents.map((event) => (
                 <ChatEventCard
                   key={`${event.conversation_id}-${event.sequence}`}
                   event={event}
@@ -932,7 +985,7 @@ function ChatStudio({
             onKeyDown={composerShortcut}
           />
           <div className="composer-footer">
-            <span>{draft.length.toLocaleString()} / 8,000 · Ctrl/⌘ + Enter to send</span>
+            <span>{draft.length.toLocaleString()} / 8,000 · Enter to send · Shift+Enter for a new line</span>
             <div className="button-row">
               {active ? (
                 <button type="button" className="secondary-button" onClick={() => void cancel()}>

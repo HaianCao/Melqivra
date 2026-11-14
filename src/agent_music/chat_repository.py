@@ -28,6 +28,7 @@ class ChatEventKind(StrEnum):
     """Stable browser card families for the studio conversation stream."""
 
     USER_MESSAGE = "user_message"
+    TEXT_DELTA = "text_delta"
     TEXT = "text"
     PROPOSAL = "proposal"
     DIFF = "diff"

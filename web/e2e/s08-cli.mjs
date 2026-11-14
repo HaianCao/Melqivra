@@ -428,15 +428,23 @@ async function main() {
     const resetComposer = await composerLayout();
     assert(Math.abs(resetComposer.height - oneLineComposer.height) <= 1);
     assert.equal(resetComposer.overflowY, "hidden");
-    await composer.press("Control+Enter");
-    await page.getByText("I created a brief, blueprint, and generation plan as working revisions.", {
-      exact: false,
-    }).waitFor({ timeout: 30_000 });
+    await composer.press("Enter");
+    const streamingMessage = page.getByLabel("Melqivra streaming message");
+    await streamingMessage.waitFor({ timeout: 30_000 });
+    const partialResponse = await streamingMessage.textContent();
+    assert(partialResponse?.includes("Streaming…"));
+    assert((partialResponse?.length ?? 0) > "MelqivraStreaming…".length);
+    const agentMessage = page.locator(".chat-message.text").last();
+    await agentMessage.waitFor({ timeout: 30_000 });
+    await agentMessage
+      .getByText("I created a brief, blueprint, and generation plan as working revisions.", {
+        exact: false,
+      })
+      .waitFor();
     assert.equal(await page.getByRole("heading", { name: "Revision-backed diff" }).count(), 3);
     await page
       .getByText("This local acceptance flow uses deterministic CPU tones", { exact: false })
       .waitFor();
-    const agentMessage = page.locator(".chat-message.text").last();
     assert.equal(await agentMessage.locator(".chat-markdown strong").count(), 2);
     assert.equal(await agentMessage.locator("li").count(), 3);
     assert.equal(await page.getByText("Authority boundary", { exact: true }).count(), 0);
@@ -759,6 +767,7 @@ async function main() {
       .waitFor();
     if (stage === "s10") {
       await page.getByRole("heading", { name: `${projectTitle} · Evaluation`, exact: true }).waitFor();
+      await page.getByText("1 studies", { exact: true }).waitFor();
       await page.getByLabel("Assignment ID").fill(s10Evidence.blind_assignment_id);
       await page.getByLabel("Opaque reviewer ID").fill(s10ReviewerId);
       await page.getByRole("button", { name: "Load blind pair" }).click();
@@ -825,6 +834,8 @@ async function main() {
       collapsible_project_workspace: "passed",
       right_side_take_library: "passed",
       composer_autogrow_one_to_three_lines: "passed",
+      enter_to_send_shift_enter_newline: "passed",
+      durable_agent_response_streaming: "passed",
       markdown_rendering: "passed",
       chat_viewport_pinned: "passed",
       exact_approval_and_generation: "passed",

@@ -113,6 +113,15 @@ class PostgresChatRepositoryTests(unittest.TestCase):
             project_id=self.project_id,
             user_turn_id=claim.turn.id,
             lease_token=claim.lease_token,
+            event_type=ChatEventKind.TEXT_DELTA,
+            payload={"text": "Ready ", "stream_id": claim.turn.id, "index": 1},
+            lease_seconds=60.0,
+        )
+        self.repository.append_event(
+            owner_id=self.alice,
+            project_id=self.project_id,
+            user_turn_id=claim.turn.id,
+            lease_token=claim.lease_token,
             event_type=ChatEventKind.TEXT,
             payload={"text": "Ready for review."},
             lease_seconds=60.0,
@@ -131,7 +140,7 @@ class PostgresChatRepositoryTests(unittest.TestCase):
             limit=100,
         ).items
         self.assertEqual(
-            [ChatEventKind.DIFF, ChatEventKind.TEXT],
+            [ChatEventKind.DIFF, ChatEventKind.TEXT_DELTA, ChatEventKind.TEXT],
             [event.event_type for event in events],
         )
         self.assertEqual(

@@ -58,6 +58,7 @@ export interface DocumentState {
 
 export type ChatEventType =
   | "user_message"
+  | "text_delta"
   | "text"
   | "proposal"
   | "diff"
