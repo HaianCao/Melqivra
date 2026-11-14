@@ -262,3 +262,20 @@ does not test the unrelated default development quota; product defaults and
 rate-limit contract tests are unchanged.
 
 Updated machine-readable evidence: `browser-acceptance-results.json`.
+
+## Adaptive chat composer
+
+The Conversation prompt now starts at one visible line, grows with explicit or
+wrapped content through a maximum of three measured line heights, and then keeps
+that height while scrolling internally. It recalculates after panel-width
+changes and shrinks when the draft is cleared or sent. The existing 8,000
+character bound and Ctrl/Command+Enter submission contract are unchanged.
+
+Component coverage verifies the one-row baseline, hidden overflow below the
+cap, internal scrolling above it, and shrink-back behavior. Chrome 157 measures
+the one-, two-, three-, and six-line states directly, confirms the six-line
+prompt remains within the three-line maximum, and passes the complete S10 flow
+at desktop and 390 px with zero axe violations, browser errors, or horizontal
+overflow. No GPU, provider, or paid activity occurred.
+
+Updated machine-readable evidence: `browser-acceptance-results.json`.
