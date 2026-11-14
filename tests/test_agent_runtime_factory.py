@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_music.agent_harness import AgentHarness, HarnessLimits
 from agent_music.agent_runtime_factory import build_configured_chat_executor
 from agent_music.config import HarnessSettings
 from agent_music.project_repository import SqliteProjectRepository
@@ -46,13 +47,23 @@ class AgentRuntimeFactoryTests(unittest.TestCase):
             )
             settings.validate()
             try:
-                with mock.patch(
-                    "agent_music.agent_runtime_factory.build_tool_execution_repository",
-                    return_value=executions,
+                with (
+                    mock.patch(
+                        "agent_music.agent_runtime_factory.build_tool_execution_repository",
+                        return_value=executions,
+                    ),
+                    mock.patch(
+                        "agent_music.agent_runtime_factory.AgentHarness",
+                        wraps=AgentHarness,
+                    ) as build_harness,
                 ):
                     executor = build_configured_chat_executor(settings, repository)
                 self.assertIsNotNone(executor)
                 assert executor is not None
+                self.assertEqual(
+                    HarnessLimits(max_turns=16, max_tool_calls=24, max_seconds=240.0),
+                    build_harness.call_args.args[2],
+                )
                 executor.close()
                 self.assertTrue(executions.closed)
             finally:

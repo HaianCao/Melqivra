@@ -160,3 +160,44 @@ infrastructure tests skip. Ruff and strict mypy pass on 115 source files,
 critical scheduler/job-store coverage remains 87%, wheel/sdist and dependency
 audits pass, and the web gate passes 14 component/contract tests plus typecheck
 and production build with zero high-severity npm vulnerabilities.
+
+## Configured-planner creative workflow repair
+
+A real configured-planner Vietnamese planning request exposed several equivalent
+but provider-dependent argument shapes: integer-form tempo strings, an `original`
+rights alias for newly generated lyrics, missing structural document IDs,
+single-line lyric candidates, singleton capability strings, and a reserved
+`locked_sections` key nested under candidates. The planner also omitted document
+IDs while copying validated proposals into revision-edit calls. Before this
+checkpoint, those malformed edits could become working revisions and dependent
+tools repeatedly returned the generic `Tool arguments are invalid` warning.
+
+The repair keeps the LLM non-authoritative:
+
+- validation detail is bounded and returned privately to the planner while the
+  browser and audit stream retain the content-free generic error;
+- brief, blueprint, and lyrics edits are canonicalized at the tool boundary,
+  with only a missing structural document ID repaired before immutable commit;
+- dependent creative tools prefer tenant-authorized working revisions, and plan
+  compilation loads the exact revision IDs rather than trusting echoed objects;
+- provider-equivalent singleton strings are normalized only at typed fields,
+  reserved candidate metadata is ignored, and unknown section IDs still fail;
+- stale edit parents become correctable tool feedback, while read results with a
+  null revision are no longer mislabeled as diffs;
+- the configured service harness allows 16 planner turns, 24 tool calls, and 240
+  seconds, below the durable 300-second chat lease.
+
+The final disposable configured-planner run completed project read, brief
+proposal/edit, blueprint proposal/edit, lyrics proposal/edit, exact plan
+compile/edit, and final text. One malformed lyric-candidate attempt was corrected
+from private validator feedback. No audio generation, GPU runner, artifact, or
+provider control-plane operation occurred. All disposable databases and preview
+state were removed.
+
+The complete repair gate discovers 391 tests: 346 pass and 45 expected
+infrastructure tests skip. Ruff and strict mypy pass on 115 source files,
+critical scheduler/job-store coverage remains 87%, wheel/sdist and dependency
+audits pass, and the unchanged web gate passes 14 component/contract tests plus
+typecheck and production build.
+
+Machine-readable evidence: `planner-workflow-results.json`.

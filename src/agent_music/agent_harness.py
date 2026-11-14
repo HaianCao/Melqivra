@@ -29,6 +29,10 @@ class PlannerError(RuntimeError):
 class ToolPolicyError(RuntimeError):
     """A tool call failed authorization, validation, or approval policy."""
 
+    def __init__(self, message: str, *, planner_detail: str | None = None) -> None:
+        super().__init__(message)
+        self.planner_detail = planner_detail
+
 
 class AgentCancelledError(PlannerError):
     """The caller cancelled agent execution before the next side effect."""
@@ -187,7 +191,15 @@ class ToolRegistry:
                 input_sha256=fingerprint,
             )
             self._record(context, call, "invalid")
-            raise ToolPolicyError("Tool arguments are invalid") from error
+            detail = " ".join(str(error).split())[:256]
+            raise ToolPolicyError(
+                "Tool arguments are invalid",
+                planner_detail=(
+                    f"Tool arguments are invalid: {detail}"
+                    if detail
+                    else "Tool arguments are invalid"
+                ),
+            ) from error
         revision_id = result.get("revision_id")
         event = self._event(
             context,
@@ -476,7 +488,8 @@ class AgentHarness:
                 try:
                     result = self._registry.invoke(context, call)
                 except ToolPolicyError as error:
-                    signature = (call.name, str(error))
+                    planner_error = error.planner_detail or str(error)
+                    signature = (call.name, planner_error)
                     failures[signature] = failures.get(signature, 0) + 1
                     event_kind = (
                         EventKind.APPROVAL
@@ -496,13 +509,19 @@ class AgentHarness:
                     if failures[signature] >= self._limits.max_repeated_failures:
                         raise PlannerError("Agent repeated the same tool failure") from error
                     conversation.append(
-                        Message(Role.TOOL, json.dumps({"error": str(error)}), call.name, call.id)
+                        Message(Role.TOOL, json.dumps({"error": planner_error}), call.name, call.id)
                     )
                     continue
                 conversation.append(
                     Message(Role.TOOL, json.dumps(result, ensure_ascii=False), call.name, call.id)
                 )
-                event_kind = EventKind.DIFF if "revision_id" in result else EventKind.RESULT
+                revision_id = result.get("revision_id")
+                creates_revision = call.name.endswith(".edit") or call.name == "revision.restore"
+                event_kind = (
+                    EventKind.DIFF
+                    if creates_revision and isinstance(revision_id, str)
+                    else EventKind.RESULT
+                )
                 yield AgentEvent(event_kind, result)
         raise PlannerError("Agent turn limit exceeded")
 

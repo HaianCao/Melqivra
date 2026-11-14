@@ -7,7 +7,8 @@ from typing import cast
 
 from agent_music.agent_harness import ToolContext, ToolDefinition, ToolHandler, ToolRegistry
 from agent_music.domain import DocumentType, JsonObject, JsonValue, RevisionId
-from agent_music.project_repository import ProjectRepository
+from agent_music.project_documents import normalize_editable_document
+from agent_music.project_repository import ProjectRepository, RevisionConflictError
 
 ReadCollection = Callable[[ToolContext], tuple[JsonObject, ...]]
 
@@ -182,22 +183,61 @@ class ProjectToolService:
     def _document_editor(self, document_type: DocumentType) -> ToolHandler:
         def edit(context: ToolContext, arguments: JsonObject) -> JsonObject:
             expected_raw = arguments.get("expected_parent_id")
+            if isinstance(expected_raw, str) and expected_raw.strip().lower() in {
+                "none",
+                "null",
+            }:
+                expected_raw = None
             if expected_raw is not None and not isinstance(expected_raw, str):
                 raise TypeError("expected_parent_id must be a string or null")
             payload = arguments.get("payload")
             if not isinstance(payload, dict):
                 raise TypeError("payload must be an object")
-            revision = self._repository.commit_revision(
-                owner_id=context.user_id,
-                project_id=context.project_id,
-                document_type=document_type,
-                payload=cast(Mapping[str, JsonValue], payload),
-                expected_working_revision_id=(
-                    RevisionId(expected_raw) if isinstance(expected_raw, str) else None
-                ),
-                actor=context.actor,
-                reason=_required_string(arguments, "reason"),
+            current_revision_id = self._selection(context, document_type)
+            current_payload = None
+            if current_revision_id is not None:
+                current_revision = self._repository.get_revision(
+                    owner_id=context.user_id,
+                    project_id=context.project_id,
+                    revision_id=current_revision_id,
+                )
+                current_payload = self._repository.revision_payload(current_revision)
+            proposed_payload = dict(payload)
+            document_id = proposed_payload.get("id")
+            if not isinstance(document_id, str) or not document_id.strip():
+                current_document_id = (
+                    current_payload.get("id") if current_payload is not None else None
+                )
+                proposed_payload["id"] = (
+                    current_document_id
+                    if isinstance(current_document_id, str) and current_document_id.strip()
+                    else f"doc_{document_type.value}"
+                )
+            normalized_payload = (
+                proposed_payload
+                if document_type is DocumentType.GENERATION_PLAN
+                else normalize_editable_document(
+                    document_type,
+                    proposed_payload,
+                    current_payload=current_payload,
+                )
             )
+            try:
+                revision = self._repository.commit_revision(
+                    owner_id=context.user_id,
+                    project_id=context.project_id,
+                    document_type=document_type,
+                    payload=cast(Mapping[str, JsonValue], normalized_payload),
+                    expected_working_revision_id=(
+                        RevisionId(expected_raw) if isinstance(expected_raw, str) else None
+                    ),
+                    actor=context.actor,
+                    reason=_required_string(arguments, "reason"),
+                )
+            except RevisionConflictError as error:
+                raise ValueError(
+                    "expected_parent_id does not match the current working revision"
+                ) from error
             return self._revision_result(context, revision.id)
 
         return edit
