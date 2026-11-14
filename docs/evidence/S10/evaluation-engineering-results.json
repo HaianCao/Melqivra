@@ -1,0 +1,45 @@
+{
+  "backend_checkpoint": "ef48b04",
+  "browser_checkpoint": "895321a",
+  "browser_evidence": "docs/evidence/S10/browser-acceptance-results.json",
+  "browser_gate": {
+    "axe_desktop_passes": 29,
+    "axe_narrow_passes": 29,
+    "axe_violations": 0,
+    "browser": "Chrome 157.0.8103.51",
+    "browser_errors": 0,
+    "horizontal_overflow": false,
+    "status": "passed"
+  },
+  "critical_coverage_percent": 87,
+  "distribution_build": "passed",
+  "gpu_or_provider_activity": false,
+  "mypy_source_files": 115,
+  "pip_audit": "no known vulnerabilities; unpublished local package skipped as expected",
+  "postgresql": {
+    "adapter_contracts_passed": 41,
+    "adapter_contracts_total": 41,
+    "evaluation_adapter_branch_coverage_percent": 79,
+    "evaluation_telemetry_restart": "passed",
+    "fresh_restore_with_evaluation_evidence": "passed",
+    "migration_version": 11
+  },
+  "python_tests": {
+    "discovered": 383,
+    "expected_infrastructure_skips": 45,
+    "failed": 0,
+    "passed": 338
+  },
+  "ruff": "passed",
+  "stage_status": "IN_PROGRESS",
+  "status": "passed",
+  "synthetic_acceptance_checkpoint": "fc931af",
+  "synthetic_evidence": "docs/evidence/S10/synthetic-acceptance-results.json",
+  "unmet_exit_criterion": "authorized ratings from multiple native Vietnamese speakers",
+  "web": {
+    "component_and_contract_tests": 14,
+    "npm_audit_high": "0 vulnerabilities",
+    "production_build": "passed",
+    "typecheck": "passed"
+  }
+}

@@ -50,3 +50,83 @@ still requires consented ratings from multiple native Vietnamese speakers and,
 if new model outputs are desired, separately authorized provider/GPU budget.
 No synthetic fixture, maintainer rating, or LLM judgment will be presented as
 that missing human evidence.
+
+## Implemented engineering checkpoints
+
+Checkpoint `752bc88` freezes benchmark version `1.0.0`: 216 provenance-reviewed
+Vietnamese briefs across four regions, six registers, nine genres, three frozen
+subsets, and explicit code-switch coverage. Its canonical SHA-256 is
+`473b1294f14ad56b2d97a8c8b0eccacc9a25db5114b18b045cd90801345fdfde`.
+The same checkpoint defines technical audio/alignment metrics, the deterministic
+Vietnamese Prosody Critic, blind-order balancing, Wilson intervals, inter-rater
+agreement, candidate ranking, and repair-loop comparison contracts.
+
+Checkpoint `ef48b04` adds the complete immutable evaluation authority:
+
+- SQLite and PostgreSQL experiments, candidates, blind assignments, ratings,
+  technical/prosody/repair metrics, and reproducible reports;
+- exact replay, mutation/delete triggers, tenant non-disclosure, restart parity,
+  and migration `0011_create_evaluation_evidence.sql`;
+- server-side take authorization and blind audio resolution without candidate,
+  arm, backend, or storage-path disclosure;
+- the five-dimension Vietnamese rubric, consent/source/region enforcement,
+  failure aggregation, and report reproduction over the frozen statistics and
+  repair-comparison contracts;
+- opt-in fixed-cardinality numeric/boolean telemetry, disabled by default and
+  rejected when it contains content or identifiers;
+- `melqivra evaluation` benchmark, preregistration, candidate, assignment,
+  rating, metric, report, and listing commands;
+- disaster backup/restore coverage for evaluation evidence.
+
+Checkpoint `895321a` adds the browser Evaluation workspace. Blind review is the
+default surface and never renders candidate identity. A separate study-setup
+mode preregisters comparisons, binds existing authorized takes, creates
+order-balanced assignments, publishes reports, and shows the synthetic/native
+claim boundary. The UI collects explicit consent, evidence source, optional
+region category, overall preference, and all five rubric dimensions.
+
+Checkpoint `fc931af` adds two local-only acceptance gates:
+
+- `scripts/s10_synthetic_acceptance.py` exercises the installed CLI in separate
+  processes over a disposable SQLite authority, three preregistered arms, six
+  metrics, a blind synthetic rating, a reproducible repair comparison, and
+  content-free telemetry;
+- `npm run test:e2e:s10` drives real Chrome through project creation, accepted
+  revisions, exact generation approval, two deterministic CPU takes,
+  preregistration, candidate registration, blind playback, rating, reporting,
+  and reload recovery at desktop and 390px widths.
+
+## Verified engineering baseline
+
+- Python: 383 tests discovered; 338 passed and 45 expected infrastructure tests
+  skipped. Ruff and strict mypy pass on 115 source files. Critical
+  scheduler/job-store branch coverage remains 87%. Wheel/sdist build and
+  dependency audit pass with no known vulnerability.
+- PostgreSQL: 41/41 migration, evaluation, job, project, policy, chat, and
+  artifact contracts pass against disposable PostgreSQL 17. The evaluation
+  adapter reaches 79% branch coverage. Opt-in PostgreSQL evaluation telemetry
+  survives restart without identifiers. A fresh PostgreSQL/S3 restore preserves
+  evaluation experiments, synthetic rating boundaries, metrics, reports, and
+  tenant isolation.
+- Web: fresh `npm ci`, strict typecheck, 14 component/contract tests including
+  axe, production build, and high-severity audit pass with zero vulnerabilities.
+- Chrome CLI: Chrome 157 passes 29 axe rules at desktop and narrow widths with
+  zero violations, browser errors, or horizontal overflow. Blind audio,
+  synthetic exclusion, report state, and reload recovery pass.
+- No provider, GPU, or paid activity occurred. Acceptance audio is the existing
+  deterministic `fake_studio` CPU fixture and makes no music-quality claim.
+
+Canonical machine-readable evidence:
+
+- `evaluation-engineering-results.json`
+- `synthetic-acceptance-results.json`
+- `browser-acceptance-results.json`
+
+## Remaining S10 closure gate
+
+Engineering work is complete, but S10 remains `IN_PROGRESS`. Closure requires a
+consented study with multiple native Vietnamese speakers across the
+preregistered population, followed by a report that states population, sample
+size, agreement, effect intervals, failure modes, and the thresholds inherited
+by S13. The current synthetic report deliberately records zero eligible native
+ratings and `claim_eligible=false`.
