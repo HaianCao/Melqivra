@@ -51,7 +51,7 @@ class S08BrowserDemoTests(unittest.TestCase):
                     all(item.accepted_revision_id is None for item in selections.values())
                 )
                 self.assertEqual(3, sum(event.kind.value == "diff" for event in events))
-                self.assertIn("chat cannot accept", events[-1].data["text"])
+                self.assertIn("chat cannot accept", events[-1].data["text"].lower())
 
                 replay = tuple(
                     executor.run_stream(

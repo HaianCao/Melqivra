@@ -111,6 +111,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     throw await responseError(response);
   }
+  if (response.status === 204) {
+    return undefined as T;
+  }
   return (await response.json()) as T;
 }
 
@@ -140,6 +143,17 @@ export const studioApi = {
     return request<Project>("/v1/projects", {
       method: "POST",
       body: JSON.stringify({ title }),
+    });
+  },
+  renameProject(projectId: string, title: string): Promise<Project> {
+    return request<Project>(`/v1/projects/${encodeURIComponent(projectId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    });
+  },
+  deleteProject(projectId: string): Promise<void> {
+    return request<void>(`/v1/projects/${encodeURIComponent(projectId)}`, {
+      method: "DELETE",
     });
   },
   importProject(archive: File): Promise<ProjectDetail> {

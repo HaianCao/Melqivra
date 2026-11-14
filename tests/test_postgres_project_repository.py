@@ -125,6 +125,15 @@ class PostgresProjectRepositoryTests(unittest.TestCase):
                 actor="bob",
                 reason="unauthorized",
             ),
+            lambda: self.repository.rename_project(
+                owner_id=bob,
+                project_id=self.project.id,
+                title="Stolen name",
+            ),
+            lambda: self.repository.delete_project(
+                owner_id=bob,
+                project_id=self.project.id,
+            ),
         ):
             with self.subTest(operation=operation), self.assertRaises(KeyError):
                 operation()
@@ -165,6 +174,50 @@ class PostgresProjectRepositoryTests(unittest.TestCase):
                 limit=2,
                 cursor=str(second.id),
             )
+
+    def test_project_rename_and_tombstone_preserve_immutable_history(self) -> None:
+        revision = self.repository.commit_revision(
+            owner_id=self.alice,
+            project_id=self.project.id,
+            document_type=DocumentType.BRIEF,
+            payload={"concept": "preserved"},
+            expected_working_revision_id=None,
+            actor="user",
+            reason="initial",
+        )
+        renamed = self.repository.rename_project(
+            owner_id=self.alice,
+            project_id=self.project.id,
+            title="  PostgreSQL renamed  ",
+        )
+        self.assertEqual("PostgreSQL renamed", renamed.title)
+
+        self.repository.delete_project(
+            owner_id=self.alice,
+            project_id=self.project.id,
+            deleted_at=4.0,
+        )
+        with self.assertRaises(KeyError):
+            self.repository.get_project(owner_id=self.alice, project_id=self.project.id)
+        with self.assertRaises(KeyError):
+            self.repository.get_revision(
+                owner_id=self.alice,
+                project_id=self.project.id,
+                revision_id=revision.id,
+            )
+        self.assertEqual((), self.repository.list_projects(owner_id=self.alice, limit=10).items)
+
+        with psycopg.connect(POSTGRES_DSN) as connection:
+            project_row = connection.execute(
+                "SELECT title, deleted_at FROM projects WHERE id = %s",
+                (str(self.project.id),),
+            ).fetchone()
+            revision_count = connection.execute(
+                "SELECT COUNT(*) FROM project_revisions WHERE project_id = %s",
+                (str(self.project.id),),
+            ).fetchone()
+        self.assertEqual(("PostgreSQL renamed", 4.0), project_row)
+        self.assertEqual(1, revision_count[0])
 
     def test_competing_writers_allow_exactly_one_optimistic_commit(self) -> None:
         first = self.repository.commit_revision(

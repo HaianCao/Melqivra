@@ -24,6 +24,7 @@ EXPECTED_SHA256 = {
     9: "20ed5f7d2e0ab352a21bcebc1935c2a15b91a5af4406e3c8266ef935a8d43502",
     10: "454a972429b860ddbce69d19a4a714521d18e3b7045b14604548c7266eff8ede",
     11: "d4f02226394bd63db5288fa944dd5b16dd46d39f832b6e46c1ca704ea8035d4f",
+    12: "c9ce7c06c5614c48d30979100d8c8128aa902c7045de107ef3e25f5133237ee9",
 }
 
 
@@ -31,7 +32,7 @@ class PostgresMigrationCatalogTests(unittest.TestCase):
     def test_catalog_is_ordered_packaged_and_checksum_stable(self) -> None:
         validate_postgres_migration_catalog()
         self.assertEqual(
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
             [item.version for item in POSTGRES_MIGRATIONS],
         )
         for migration in POSTGRES_MIGRATIONS:

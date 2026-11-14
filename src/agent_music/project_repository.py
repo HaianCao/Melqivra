@@ -28,7 +28,7 @@ from agent_music.domain import (
     validate_identifier,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class RevisionConflictError(RuntimeError):
@@ -45,6 +45,10 @@ class InvalidProjectCursorError(ValueError):
 
 class ProjectImportConflictError(RuntimeError):
     """An archive conflicts with existing durable project identifiers."""
+
+
+class ProjectBusyError(RuntimeError):
+    """A project cannot be deleted while an agent turn is active."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +107,22 @@ class ProjectRepository(Protocol):
     ) -> Project: ...
 
     def get_project(self, *, owner_id: UserId, project_id: ProjectId) -> Project: ...
+
+    def rename_project(
+        self,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        title: str,
+    ) -> Project: ...
+
+    def delete_project(
+        self,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        deleted_at: float | None = None,
+    ) -> None: ...
 
     def list_projects(
         self,
@@ -253,6 +273,9 @@ class SqliteProjectRepository:
                 version = 1
             if version == 1:
                 self._apply_v2()
+                version = 2
+            if version == 2:
+                self._apply_v3()
 
     def _apply_v1(self) -> None:
         self._connection.executescript(
@@ -326,6 +349,18 @@ class SqliteProjectRepository:
             self._connection.execute("ROLLBACK")
             raise
 
+    def _apply_v3(self) -> None:
+        self._connection.executescript(
+            """
+            BEGIN IMMEDIATE;
+            ALTER TABLE projects ADD COLUMN deleted_at REAL;
+            CREATE INDEX ix_projects_owner_active_created
+                ON projects(owner_id, deleted_at, created_at, id);
+            PRAGMA user_version = 3;
+            COMMIT;
+            """
+        )
+
     def close(self) -> None:
         """Close the repository connection."""
 
@@ -343,29 +378,105 @@ class SqliteProjectRepository:
         """Create a tenant-owned project root."""
 
         validate_identifier(str(owner_id))
-        if not title.strip():
-            raise ValueError("Project title must not be empty")
+        normalized_title = validated_project_title(title)
         resolved_id = project_id or ProjectId(new_identifier("prj"))
         validate_identifier(str(resolved_id))
         timestamp = time.time() if created_at is None else created_at
         with self._lock:
             self._connection.execute(
                 "INSERT INTO projects(id, owner_id, title, created_at) VALUES (?, ?, ?, ?)",
-                (str(resolved_id), str(owner_id), title.strip(), timestamp),
+                (str(resolved_id), str(owner_id), normalized_title, timestamp),
             )
-        return Project(resolved_id, owner_id, title.strip(), timestamp)
+        return Project(resolved_id, owner_id, normalized_title, timestamp)
 
     def get_project(self, *, owner_id: UserId, project_id: ProjectId) -> Project:
         """Return an owned project without leaking cross-tenant existence."""
 
         with self._lock:
             row = self._connection.execute(
-                "SELECT * FROM projects WHERE id = ? AND owner_id = ?",
+                """
+                SELECT * FROM projects
+                WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+                """,
                 (str(project_id), str(owner_id)),
             ).fetchone()
         if row is None:
             raise KeyError(str(project_id))
         return self._row_to_project(row)
+
+    def rename_project(
+        self,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        title: str,
+    ) -> Project:
+        """Rename one active tenant-owned project without changing its identity."""
+
+        normalized_title = validated_project_title(title)
+        with self._lock:
+            cursor = self._connection.execute(
+                """
+                UPDATE projects SET title = ?
+                WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+                """,
+                (normalized_title, str(project_id), str(owner_id)),
+            )
+        if cursor.rowcount != 1:
+            raise KeyError(str(project_id))
+        return self.get_project(owner_id=owner_id, project_id=project_id)
+
+    def delete_project(
+        self,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        deleted_at: float | None = None,
+    ) -> None:
+        """Tombstone a project while preserving immutable audit and revision records."""
+
+        timestamp = time.time() if deleted_at is None else deleted_at
+        if not math.isfinite(timestamp) or timestamp < 0:
+            raise ValueError("Project deletion timestamp is invalid")
+        with self._lock:
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                project = self._connection.execute(
+                    """
+                    SELECT 1 FROM projects
+                    WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+                    """,
+                    (str(project_id), str(owner_id)),
+                ).fetchone()
+                if project is None:
+                    raise KeyError(str(project_id))
+                chat_table = self._connection.execute(
+                    """
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'table' AND name = 'chat_conversations'
+                    """
+                ).fetchone()
+                if chat_table is not None:
+                    active_turn = self._connection.execute(
+                        """
+                        SELECT 1 FROM chat_conversations
+                        WHERE project_id = ? AND owner_id = ? AND active_turn_id IS NOT NULL
+                        """,
+                        (str(project_id), str(owner_id)),
+                    ).fetchone()
+                    if active_turn is not None:
+                        raise ProjectBusyError("Stop the active agent response before deletion")
+                self._connection.execute(
+                    """
+                    UPDATE projects SET deleted_at = ?
+                    WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+                    """,
+                    (timestamp, str(project_id), str(owner_id)),
+                )
+                self._connection.execute("COMMIT")
+            except BaseException:
+                self._connection.execute("ROLLBACK")
+                raise
 
     def list_projects(
         self,
@@ -384,7 +495,10 @@ class SqliteProjectRepository:
         with self._lock:
             if cursor is not None:
                 cursor_row = self._connection.execute(
-                    "SELECT created_at, id FROM projects WHERE id = ? AND owner_id = ?",
+                    """
+                    SELECT created_at, id FROM projects
+                    WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+                    """,
                     (cursor, str(owner_id)),
                 ).fetchone()
                 if cursor_row is None:
@@ -394,7 +508,7 @@ class SqliteProjectRepository:
             rows = self._connection.execute(
                 """
                 SELECT * FROM projects
-                WHERE owner_id = ? AND (
+                WHERE owner_id = ? AND deleted_at IS NULL AND (
                     created_at > ? OR (created_at = ? AND id > ?)
                 )
                 ORDER BY created_at ASC, id ASC
@@ -727,3 +841,10 @@ class SqliteProjectRepository:
             reason=str(row["reason"]),
             created_at=float(row["created_at"]),
         )
+
+
+def validated_project_title(title: str) -> str:
+    normalized = title.strip()
+    if not normalized or len(normalized) > 200:
+        raise ValueError("Project title must contain 1 to 200 characters")
+    return normalized
