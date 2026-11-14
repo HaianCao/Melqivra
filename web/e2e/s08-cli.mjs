@@ -283,6 +283,35 @@ async function main() {
       items.map((item) => item.getAttribute("src")),
     );
     assert(audioSources.every((source) => source?.startsWith("blob:")));
+    const playback = await page.locator("audio").first().evaluate(async (audio) => {
+      if (audio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+        await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error("audio readiness timed out")), 5_000);
+          audio.addEventListener(
+            "canplay",
+            () => {
+              clearTimeout(timeout);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      }
+      await audio.play();
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      const state = {
+        currentTime: audio.currentTime,
+        duration: audio.duration,
+        paused: audio.paused,
+        readyState: audio.readyState,
+      };
+      audio.pause();
+      return state;
+    });
+    assert(
+      playback.currentTime > 0 || !playback.paused,
+      `native audio playback did not start: ${JSON.stringify(playback)}`,
+    );
     const compareA = page.getByLabel("Compare A");
     const compareB = page.getByLabel("Compare B");
     assert.notEqual(await compareA.inputValue(), await compareB.inputValue());
