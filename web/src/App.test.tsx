@@ -335,7 +335,29 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
     screen.getByRole("button", { name: "Collapse take library" }),
   );
 
-  await user.type(screen.getByLabelText("Message the studio agent"), "Brighten the final chorus.");
+  const composer = screen.getByLabelText("Message the studio agent") as HTMLTextAreaElement;
+  expect(composer.rows).toBe(1);
+  let composerScrollHeight = 40;
+  Object.defineProperty(composer, "scrollHeight", {
+    configurable: true,
+    get: () => composerScrollHeight,
+  });
+  await user.type(composer, "Short prompt");
+  expect(composer.style.overflowY).toBe("hidden");
+  const singleLineHeight = Number.parseFloat(composer.style.height);
+
+  composerScrollHeight = 400;
+  await user.type(composer, " with enough text to exceed three visual lines");
+  expect(composer.style.overflowY).toBe("auto");
+  const cappedHeight = Number.parseFloat(composer.style.height);
+  expect(cappedHeight).toBeGreaterThan(singleLineHeight);
+  expect(cappedHeight).toBeLessThan(120);
+
+  composerScrollHeight = 40;
+  await user.clear(composer);
+  expect(composer.style.overflowY).toBe("hidden");
+  expect(Number.parseFloat(composer.style.height)).toBe(singleLineHeight);
+  await user.type(composer, "Brighten the final chorus.");
   await user.click(screen.getByRole("button", { name: "Send message" }));
   expect(await screen.findByText("revision-backed", { selector: "strong" })).not.toBeNull();
   expect(screen.getByText("safe emphasis", { selector: "em" })).not.toBeNull();

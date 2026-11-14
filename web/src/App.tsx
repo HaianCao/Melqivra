@@ -4,6 +4,7 @@ import {
   KeyboardEvent,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -710,6 +711,24 @@ function ChatEventCard({
   );
 }
 
+function resizeChatComposer(textarea: HTMLTextAreaElement): void {
+  textarea.style.height = "auto";
+  const style = window.getComputedStyle(textarea);
+  const lineHeight = Number.parseFloat(style.lineHeight) || 24;
+  const verticalChrome =
+    (Number.parseFloat(style.paddingTop) || 0)
+    + (Number.parseFloat(style.paddingBottom) || 0)
+    + (Number.parseFloat(style.borderTopWidth) || 0)
+    + (Number.parseFloat(style.borderBottomWidth) || 0);
+  const minimumHeight = lineHeight + verticalChrome;
+  const maximumHeight = lineHeight * 3 + verticalChrome;
+  const contentHeight = textarea.scrollHeight;
+  textarea.style.height = `${Math.ceil(
+    Math.min(Math.max(contentHeight, minimumHeight), maximumHeight),
+  )}px`;
+  textarea.style.overflowY = contentHeight > maximumHeight + 1 ? "auto" : "hidden";
+}
+
 function ChatStudio({
   project,
   announce,
@@ -728,6 +747,25 @@ function ChatStudio({
   const cursor = useRef(0);
   const polling = useRef(false);
   const endMarker = useRef<HTMLDivElement | null>(null);
+  const composer = useRef<HTMLTextAreaElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (composer.current !== null) resizeChatComposer(composer.current);
+  }, [draft]);
+
+  useEffect(() => {
+    const textarea = composer.current;
+    if (textarea === null || typeof ResizeObserver !== "function") return;
+    let observedWidth = textarea.clientWidth;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? textarea.clientWidth;
+      if (Math.abs(width - observedWidth) < 1) return;
+      observedWidth = width;
+      resizeChatComposer(textarea);
+    });
+    observer.observe(textarea);
+    return () => observer.disconnect();
+  }, []);
 
   async function replay(after: number, replace = false): Promise<void> {
     if (polling.current) return;
@@ -884,10 +922,11 @@ function ChatStudio({
         <form className="chat-composer" onSubmit={submit}>
           <label htmlFor={`composer-${project.id}`}>Message the studio agent</label>
           <textarea
+            ref={composer}
             id={`composer-${project.id}`}
             value={draft}
             maxLength={8000}
-            rows={3}
+            rows={1}
             placeholder="Write a wistful Vietnamese duet with a brighter final chorus…"
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={composerShortcut}

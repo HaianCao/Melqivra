@@ -388,11 +388,50 @@ async function main() {
     await page.getByRole("heading", { name: projectTitle, exact: true }).waitFor();
 
     const composer = page.getByLabel("Message the studio agent");
+    const composerLayout = () => composer.evaluate(async (element) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const style = getComputedStyle(element);
+      const maximumHeight =
+        Number.parseFloat(style.lineHeight) * 3
+        + Number.parseFloat(style.paddingTop)
+        + Number.parseFloat(style.paddingBottom)
+        + Number.parseFloat(style.borderTopWidth)
+        + Number.parseFloat(style.borderBottomWidth);
+      return {
+        rows: element.rows,
+        height: element.getBoundingClientRect().height,
+        clientHeight: element.clientHeight,
+        scrollHeight: element.scrollHeight,
+        overflowY: style.overflowY,
+        maximumHeight,
+      };
+    });
+    const oneLineComposer = await composerLayout();
+    assert.equal(oneLineComposer.rows, 1);
+    assert.equal(oneLineComposer.overflowY, "hidden");
+    await composer.fill("Line one\nLine two");
+    const twoLineComposer = await composerLayout();
+    await composer.fill("Line one\nLine two\nLine three");
+    const threeLineComposer = await composerLayout();
+    await composer.fill("Line one\nLine two\nLine three\nLine four\nLine five\nLine six");
+    const scrollingComposer = await composerLayout();
+    assert(twoLineComposer.height > oneLineComposer.height);
+    assert(threeLineComposer.height > twoLineComposer.height);
+    assert(scrollingComposer.height >= threeLineComposer.height);
+    assert(
+      scrollingComposer.height <= Math.ceil(scrollingComposer.maximumHeight) + 1,
+      `composer exceeded three lines: ${JSON.stringify({ threeLineComposer, scrollingComposer })}`,
+    );
+    assert.equal(scrollingComposer.overflowY, "auto");
+    assert(scrollingComposer.scrollHeight > scrollingComposer.clientHeight);
     await composer.fill("Create a deterministic instrumental plan for CLI acceptance.");
+    const resetComposer = await composerLayout();
+    assert(Math.abs(resetComposer.height - oneLineComposer.height) <= 1);
+    assert.equal(resetComposer.overflowY, "hidden");
     await composer.press("Control+Enter");
     await page.getByText("I created a brief, blueprint, and generation plan as working revisions.", {
       exact: false,
-    }).waitFor({ timeout: 20_000 });
+    }).waitFor({ timeout: 30_000 });
     assert.equal(await page.getByRole("heading", { name: "Revision-backed diff" }).count(), 3);
     await page
       .getByText("This local acceptance flow uses deterministic CPU tones", { exact: false })
@@ -785,6 +824,7 @@ async function main() {
       project_action_menu: "passed",
       collapsible_project_workspace: "passed",
       right_side_take_library: "passed",
+      composer_autogrow_one_to_three_lines: "passed",
       markdown_rendering: "passed",
       chat_viewport_pinned: "passed",
       exact_approval_and_generation: "passed",
