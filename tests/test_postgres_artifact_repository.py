@@ -40,6 +40,9 @@ class PostgresArtifactRepositoryTests(unittest.TestCase):
             connection.execute(
                 """
                 TRUNCATE TABLE
+                    chat_events,
+                    chat_turns,
+                    chat_conversations,
                     artifacts,
                     artifact_batches,
                     tool_audit_events,

@@ -90,6 +90,11 @@ POSTGRES_MIGRATIONS = (
         name="api_rate_limit_counters",
         resource="migrations/postgresql/0009_create_api_rate_limit_counters.sql",
     ),
+    PostgresMigration(
+        version=10,
+        name="chat_replay_store",
+        resource="migrations/postgresql/0010_create_chat_replay_store.sql",
+    ),
 )
 
 

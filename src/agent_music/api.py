@@ -28,6 +28,17 @@ from agent_music.authentication import (
     DevelopmentHeaderAuthenticator,
     Principal,
 )
+from agent_music.chat_repository import (
+    ActiveChatTurnError,
+    ChatConversation,
+    ChatEvent,
+    ChatMessageConflictError,
+    ChatRepository,
+    ChatTurnClaim,
+    InvalidChatCursorError,
+)
+from agent_music.chat_repository_factory import build_chat_repository
+from agent_music.chat_service import ChatExecutor, ChatService
 from agent_music.config import HarnessSettings
 from agent_music.domain import (
     ArtifactId,
@@ -275,6 +286,58 @@ class RestoreRevisionRequest(BaseModel):
     revision_id: str = Field(min_length=1, max_length=128)
     expected_working_revision_id: str | None
     reason: str = Field(default="restore historical revision", min_length=1, max_length=500)
+
+
+class ChatConversationResponse(BaseModel):
+    """Project-scoped durable conversation status."""
+
+    id: str
+    project_id: str
+    active_turn_id: str | None
+    cancel_requested: bool
+    last_event_sequence: int
+    created_at: float
+    updated_at: float
+
+
+class SubmitChatMessageRequest(BaseModel):
+    """One bounded idempotent browser message."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=8_000)
+    client_message_id: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+    )
+
+
+class ChatSubmissionResponse(BaseModel):
+    """Accepted or replayed user-message submission."""
+
+    conversation: ChatConversationResponse
+    turn_id: str
+    replayed: bool
+
+
+class ChatEventResponse(BaseModel):
+    """One replayable typed browser card event."""
+
+    conversation_id: str
+    sequence: int
+    turn_id: str
+    event_type: str
+    payload: dict[str, Any]
+    created_at: float
+
+
+class ChatEventPageResponse(BaseModel):
+    """Conversation event page plus current execution status."""
+
+    conversation: ChatConversationResponse
+    items: list[ChatEventResponse]
+    next_cursor: str | None
 
 
 class ApiError(RuntimeError):
@@ -533,6 +596,31 @@ def _serialize_revision(
     )
 
 
+def _serialize_chat_conversation(
+    conversation: ChatConversation,
+) -> ChatConversationResponse:
+    return ChatConversationResponse(
+        id=conversation.id,
+        project_id=str(conversation.project_id),
+        active_turn_id=conversation.active_turn_id,
+        cancel_requested=conversation.cancel_requested,
+        last_event_sequence=conversation.last_event_sequence,
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
+    )
+
+
+def _serialize_chat_event(event: ChatEvent) -> ChatEventResponse:
+    return ChatEventResponse(
+        conversation_id=event.conversation_id,
+        sequence=event.sequence,
+        turn_id=event.turn_id,
+        event_type=event.event_type.value,
+        payload=cast(dict[str, Any], event.payload),
+        created_at=event.created_at,
+    )
+
+
 def create_app(
     settings: HarnessSettings | None = None,
     harness: GpuHarness | None = None,
@@ -541,6 +629,8 @@ def create_app(
     rate_limiter: RateLimiter | None = None,
     telemetry: InMemoryServiceTelemetry | None = None,
     project_repository: ProjectRepository | None = None,
+    chat_repository: ChatRepository | None = None,
+    chat_executor: ChatExecutor | None = None,
 ) -> FastAPI:
     """Build an application with owned or explicitly injected service adapters."""
 
@@ -556,29 +646,48 @@ def create_app(
     resolved_telemetry = telemetry or InMemoryServiceTelemetry()
     resolved_project_repository = project_repository
     owns_project_repository = project_repository is None
+    resolved_chat_repository = chat_repository
+    owns_chat_repository = chat_repository is None
+    resolved_chat_service = (
+        ChatService(chat_repository, chat_executor) if chat_repository is not None else None
+    )
+    chat_tasks: set[asyncio.Task[None]] = set()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        nonlocal resolved_project_repository
+        nonlocal resolved_chat_repository, resolved_chat_service, resolved_project_repository
         app.state.harness = resolved_harness
         if resolved_project_repository is None:
             resolved_project_repository = build_project_repository(resolved_settings)
         app.state.project_repository = resolved_project_repository
+        if resolved_chat_repository is None:
+            resolved_chat_repository = build_chat_repository(resolved_settings)
+        if resolved_chat_service is None:
+            resolved_chat_service = ChatService(resolved_chat_repository, chat_executor)
+        app.state.chat_service = resolved_chat_service
         if resolved_settings.api_embedded_worker:
             await resolved_harness.start()
         try:
             yield
         finally:
             try:
-                await resolved_harness.close(
-                    stop_runner=resolved_settings.api_embedded_worker,
-                )
+                if chat_tasks:
+                    await asyncio.gather(*tuple(chat_tasks), return_exceptions=True)
             finally:
                 try:
-                    if owns_project_repository and resolved_project_repository is not None:
-                        resolved_project_repository.close()
+                    await resolved_harness.close(
+                        stop_runner=resolved_settings.api_embedded_worker,
+                    )
                 finally:
-                    resolved_rate_limiter.close()
+                    try:
+                        if owns_chat_repository and resolved_chat_repository is not None:
+                            resolved_chat_repository.close()
+                    finally:
+                        try:
+                            if owns_project_repository and resolved_project_repository is not None:
+                                resolved_project_repository.close()
+                        finally:
+                            resolved_rate_limiter.close()
 
     app = FastAPI(
         title="Melqivra Service API",
@@ -681,6 +790,37 @@ def create_app(
                 "Project service is temporarily unavailable",
             )
         return repository
+
+    def get_chat_service(request: Request) -> ChatService:
+        service = resolved_chat_service
+        if service is None:
+            service = getattr(request.app.state, "chat_service", None)
+        if service is None:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "chat_service_unavailable",
+                "Chat service is temporarily unavailable",
+            )
+        return service
+
+    def schedule_chat_execution(
+        service: ChatService,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        claim: ChatTurnClaim,
+    ) -> None:
+        async def execute() -> None:
+            await asyncio.to_thread(
+                service.execute_turn,
+                owner_id=owner_id,
+                project_id=project_id,
+                claim=claim,
+            )
+
+        task = asyncio.create_task(execute())
+        chat_tasks.add(task)
+        task.add_done_callback(chat_tasks.discard)
 
     def parse_document_type(value: str) -> DocumentType:
         try:
@@ -951,6 +1091,186 @@ def create_app(
                 "Project not found",
             ) from None
         return _serialize_project_detail(project, index)
+
+    @app.get(
+        "/v1/projects/{project_id}/chat",
+        response_model=ChatConversationResponse,
+        responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+    async def get_chat_conversation(
+        project_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ChatConversationResponse:
+        service = get_chat_service(request)
+        try:
+            conversation = await asyncio.to_thread(
+                service.open_conversation,
+                owner_id=principal.user_id,
+                project_id=ProjectId(project_id),
+            )
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        return _serialize_chat_conversation(conversation)
+
+    @app.post(
+        "/v1/projects/{project_id}/chat/messages",
+        response_model=ChatSubmissionResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            413: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def submit_chat_message(
+        project_id: str,
+        body: SubmitChatMessageRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ChatSubmissionResponse:
+        service = get_chat_service(request)
+        if not body.content.strip():
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_chat_message",
+                "Chat message must not be blank",
+            )
+        resolved_project_id = ProjectId(project_id)
+        try:
+            claim = await asyncio.to_thread(
+                service.submit,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                content=body.content,
+                client_message_id=body.client_message_id,
+            )
+        except ActiveChatTurnError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "chat_turn_active",
+                "Another chat response is already in progress",
+            ) from error
+        except ChatMessageConflictError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "chat_idempotency_conflict",
+                "Client message ID was reused with different content",
+            ) from error
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        except ValueError as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_chat_message",
+                "Chat message validation failed",
+            ) from error
+        if claim.created:
+            schedule_chat_execution(
+                service,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                claim=claim,
+            )
+        return ChatSubmissionResponse(
+            conversation=_serialize_chat_conversation(claim.conversation),
+            turn_id=claim.turn.id,
+            replayed=not claim.created,
+        )
+
+    @app.get(
+        "/v1/projects/{project_id}/chat/events",
+        response_model=ChatEventPageResponse,
+        responses={
+            400: {"model": ErrorResponse},
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+        },
+    )
+    async def replay_chat_events(
+        project_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+        after: str | None = None,
+        limit: Annotated[int | None, Query(ge=1)] = None,
+    ) -> ChatEventPageResponse:
+        page_limit = limit or min(50, resolved_settings.api_max_page_size)
+        if page_limit > min(100, resolved_settings.api_max_page_size):
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_page_size",
+                "Requested page size exceeds the configured maximum",
+            )
+        after_sequence = _parse_chat_event_cursor(after)
+        service = get_chat_service(request)
+        resolved_project_id = ProjectId(project_id)
+        try:
+            page = await asyncio.to_thread(
+                service.replay,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                after_sequence=after_sequence,
+                limit=page_limit,
+            )
+            conversation = await asyncio.to_thread(
+                service.open_conversation,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+            )
+        except InvalidChatCursorError as error:
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_chat_cursor",
+                "Chat event cursor is invalid",
+            ) from error
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        return ChatEventPageResponse(
+            conversation=_serialize_chat_conversation(conversation),
+            items=[_serialize_chat_event(event) for event in page.items],
+            next_cursor=page.next_cursor,
+        )
+
+    @app.delete(
+        "/v1/projects/{project_id}/chat/turns/{turn_id}",
+        response_model=ChatConversationResponse,
+        responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+    async def cancel_chat_turn(
+        project_id: str,
+        turn_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ChatConversationResponse:
+        service = get_chat_service(request)
+        try:
+            conversation = await asyncio.to_thread(
+                service.cancel,
+                owner_id=principal.user_id,
+                project_id=ProjectId(project_id),
+                user_turn_id=turn_id,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "chat_turn_not_found",
+                "Active chat turn not found",
+            ) from None
+        return _serialize_chat_conversation(conversation)
 
     @app.get(
         "/v1/projects/{project_id}/documents/{document_type}",
@@ -1644,6 +1964,25 @@ def _parse_event_cursor(value: str | None) -> int:
             status.HTTP_400_BAD_REQUEST,
             "invalid_event_cursor",
             "Job event cursor is invalid",
+        )
+    return sequence
+
+
+def _parse_chat_event_cursor(value: str | None) -> int:
+    if value is None or value == "":
+        return 0
+    if _EVENT_CURSOR.fullmatch(value) is None:
+        raise ApiError(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_chat_cursor",
+            "Chat event cursor is invalid",
+        )
+    sequence = int(value)
+    if sequence > 9_223_372_036_854_775_807:
+        raise ApiError(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_chat_cursor",
+            "Chat event cursor is invalid",
         )
     return sequence
 

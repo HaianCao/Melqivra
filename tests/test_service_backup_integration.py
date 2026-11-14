@@ -18,11 +18,13 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from agent_music.approval_repository import ApprovalPolicyError, ApprovalRequest, RiskClass
 from agent_music.artifact_factory import build_artifact_service
 from agent_music.artifact_store import ArtifactWrite
+from agent_music.chat_repository import ChatEventKind
 from agent_music.config import HarnessSettings
 from agent_music.domain import ArtifactId, DocumentType, ProjectId, RevisionId, UserId
 from agent_music.job_store import JobStore
 from agent_music.models import JobState
 from agent_music.postgres_approval_repository import PostgresApprovalRepository
+from agent_music.postgres_chat_repository import PostgresChatRepository
 from agent_music.postgres_job_store import PostgresJobStore
 from agent_music.postgres_migrations import POSTGRES_MIGRATIONS
 from agent_music.postgres_project_repository import PostgresProjectRepository
@@ -102,6 +104,7 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
     ) -> RevisionId:
         projects = PostgresProjectRepository(settings.postgres_dsn)
         approvals = PostgresApprovalRepository(settings.postgres_dsn)
+        chats = PostgresChatRepository(settings.postgres_dsn)
         executions = PostgresToolExecutionRepository(settings.postgres_dsn)
         jobs: JobStore = PostgresJobStore(settings.postgres_dsn)
         try:
@@ -121,6 +124,31 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
                 reason="backup contract",
                 revision_id=RevisionId("rev_backup_plan"),
                 created_at=1_001.0,
+            )
+            chats.get_or_create_conversation(owner_id=owner, project_id=project_id)
+            chat_claim = chats.begin_user_turn(
+                owner_id=owner,
+                project_id=project_id,
+                content="Preserve this durable conversation.",
+                client_message_id="msg_backup_chat",
+                lease_seconds=60.0,
+            )
+            assert chat_claim.lease_token is not None
+            chats.append_event(
+                owner_id=owner,
+                project_id=project_id,
+                user_turn_id=chat_claim.turn.id,
+                lease_token=chat_claim.lease_token,
+                event_type=ChatEventKind.TEXT,
+                payload={"text": "Conversation stored with the service backup."},
+                lease_seconds=60.0,
+                assistant_content="Conversation stored with the service backup.",
+            )
+            chats.finish_turn(
+                owner_id=owner,
+                project_id=project_id,
+                user_turn_id=chat_claim.turn.id,
+                lease_token=chat_claim.lease_token,
             )
             request = approvals.propose(
                 ApprovalRequest(
@@ -185,6 +213,7 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
         finally:
             jobs.close()
             executions.close()
+            chats.close()
             approvals.close()
             projects.close()
 
@@ -224,6 +253,7 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
     ) -> None:
         projects = PostgresProjectRepository(settings.postgres_dsn, migrate=False)
         approvals = PostgresApprovalRepository(settings.postgres_dsn, migrate=False)
+        chats = PostgresChatRepository(settings.postgres_dsn, migrate=False)
         executions = PostgresToolExecutionRepository(settings.postgres_dsn, migrate=False)
         jobs = PostgresJobStore(settings.postgres_dsn, migrate=False)
         try:
@@ -243,6 +273,23 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
             )
             with self.assertRaises(KeyError):
                 projects.get_project(owner_id=other, project_id=project_id)
+            chat_events = chats.list_events(
+                owner_id=owner,
+                project_id=project_id,
+                after_sequence=0,
+                limit=100,
+            ).items
+            self.assertEqual(
+                [ChatEventKind.USER_MESSAGE, ChatEventKind.TEXT],
+                [event.event_type for event in chat_events],
+            )
+            with self.assertRaises(KeyError):
+                chats.list_events(
+                    owner_id=other,
+                    project_id=project_id,
+                    after_sequence=0,
+                    limit=100,
+                )
             approvals.require_approved(
                 approval_id="approval_backup_gpu",
                 user_id=owner,
@@ -295,6 +342,7 @@ class ServiceBackupIntegrationTests(unittest.TestCase):
         finally:
             jobs.close()
             executions.close()
+            chats.close()
             approvals.close()
             projects.close()
 
@@ -361,6 +409,9 @@ def _reset_source_database(dsn: str) -> None:
         connection.execute(
             """
             TRUNCATE TABLE
+                chat_events,
+                chat_turns,
+                chat_conversations,
                 artifacts,
                 artifact_batches,
                 tool_audit_events,

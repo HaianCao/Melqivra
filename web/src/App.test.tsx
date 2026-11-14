@@ -5,6 +5,7 @@ import { axe } from "vitest-axe";
 
 import App from "./App";
 import type {
+  ChatEvent,
   DocumentState,
   DocumentType,
   JsonObject,
@@ -20,6 +21,21 @@ function jsonResponse(body: object, status = 200): Response {
 }
 
 const lantern: Project = { id: "prj_one", title: "Lantern song", created_at: 1 };
+
+function chatEvent(
+  sequence: number,
+  eventType: ChatEvent["event_type"],
+  payload: JsonObject,
+): ChatEvent {
+  return {
+    conversation_id: "cnv_one",
+    sequence,
+    turn_id: sequence === 1 ? "turn_user" : "turn_agent",
+    event_type: eventType,
+    payload,
+    created_at: sequence,
+  };
+}
 
 function brief(concept = "A lantern at dawn"): JsonObject {
   return {
@@ -106,6 +122,11 @@ function bootstrapFetch(
   selected = lantern,
   csrfToken: string | null = null,
 ) {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("view")) {
+    url.searchParams.set("view", "documents");
+    window.history.replaceState({}, "", url);
+  }
   const fetchMock = vi.fn<typeof fetch>();
   fetchMock
     .mockResolvedValueOnce(
@@ -148,6 +169,91 @@ it("loads an accessible structured project workspace", async () => {
   expect((await screen.findByLabelText("Song concept") as HTMLTextAreaElement).value).toBe(
     "A lantern at dawn",
   );
+  expect(
+    (await axe(container, { rules: { "color-contrast": { enabled: false } } })).violations,
+  ).toEqual([]);
+});
+
+it("replays durable typed chat cards and submits with a server cursor", async () => {
+  window.history.replaceState({}, "", "/?project=prj_one&view=chat");
+  const conversation = {
+    id: "cnv_one",
+    project_id: lantern.id,
+    active_turn_id: null,
+    cancel_requested: false,
+    last_event_sequence: 8,
+    created_at: 1,
+    updated_at: 8,
+  };
+  const initialEvents = [
+    chatEvent(1, "user_message", { text: "Treat <script>alert(1)</script> as text." }),
+    chatEvent(2, "proposal", { tool_name: "lyrics.edit", tool_call_id: "call_one" }),
+    chatEvent(3, "diff", { revision_id: "rev_candidate", document_type: "lyrics" }),
+    chatEvent(4, "approval", {
+      approval_id: "apv_exact",
+      action: "revision.accept",
+    }),
+    chatEvent(5, "result", { items: [] }),
+    chatEvent(6, "warning", { message: "Review pronunciation." }),
+    chatEvent(7, "error", { message: "Optional lookup failed safely." }),
+    chatEvent(8, "recovery", { message: "A prior response was recovered." }),
+  ];
+  const fetchMock = vi.fn<typeof fetch>();
+  fetchMock
+    .mockResolvedValueOnce(
+      jsonResponse({
+        user_id: "usr_local",
+        subject: "usr_local",
+        authentication_method: "development_header",
+        csrf_token: "csrf-chat",
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse({ items: [lantern], next_cursor: null }))
+    .mockResolvedValueOnce(jsonResponse({ project: lantern, selections: [] }))
+    .mockResolvedValueOnce(
+      jsonResponse({ conversation, items: initialEvents, next_cursor: null }),
+    )
+    .mockResolvedValueOnce(
+      jsonResponse(
+        {
+          conversation: { ...conversation, active_turn_id: "turn_new" },
+          turn_id: "turn_new",
+          replayed: false,
+        },
+        202,
+      ),
+    )
+    .mockResolvedValueOnce(
+      jsonResponse({
+        conversation: { ...conversation, last_event_sequence: 10, updated_at: 10 },
+        items: [
+          chatEvent(9, "user_message", { text: "Brighten the final chorus." }),
+          chatEvent(10, "text", { text: "I prepared a revision-backed proposal." }),
+        ],
+        next_cursor: null,
+      }),
+    );
+  vi.stubGlobal("fetch", fetchMock);
+  const user = userEvent.setup();
+  const { container } = render(<App />);
+
+  expect(await screen.findByRole("heading", { name: "Tool call proposed" })).not.toBeNull();
+  expect(screen.getByRole("heading", { name: "Revision-backed diff" })).not.toBeNull();
+  expect(screen.getByRole("heading", { name: "Approval required" })).not.toBeNull();
+  expect(screen.getByRole("heading", { name: "Tool result" })).not.toBeNull();
+  expect(screen.getByRole("heading", { name: "Review warning" })).not.toBeNull();
+  expect(screen.getByRole("heading", { name: "Agent error" })).not.toBeNull();
+  expect(screen.getByRole("heading", { name: "Response recovery" })).not.toBeNull();
+  expect(screen.getByText("Treat <script>alert(1)</script> as text.")).not.toBeNull();
+  expect(container.querySelector("script")).toBeNull();
+
+  await user.type(screen.getByLabelText("Message the studio agent"), "Brighten the final chorus.");
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(await screen.findByText("I prepared a revision-backed proposal.")).not.toBeNull();
+  const sendCall = fetchMock.mock.calls[4];
+  expect(sendCall?.[0]).toBe("/v1/projects/prj_one/chat/messages");
+  expect(new Headers(sendCall?.[1]?.headers).get("X-CSRF-Token")).toBe("csrf-chat");
+  expect(fetchMock.mock.calls[5]?.[0]).toContain("after=8");
   expect(
     (await axe(container, { rules: { "color-contrast": { enabled: false } } })).violations,
   ).toEqual([]);

@@ -13,8 +13,10 @@ boundary, a CPU-only creative workflow, scoped real T4 audio adapters, and a
 durable PostgreSQL/S3 multi-user service. S08 has begun the browser studio with
 an authenticated project dashboard, atomic archive import, revision-backed
 brief/blueprint/lyrics editors, locks, history/diff review, accept/restore, and
-refresh-safe draft recovery. The complete browser chat-to-audio flow is not
-finished yet.
+refresh-safe draft recovery. It now also includes durable project chat with
+idempotent user turns, replayable event cursors, interruption recovery, and
+typed text/tool/diff/approval/result/warning/error cards. Generation and take
+playback remain incomplete.
 
 Repository: <https://github.com/HaianCao/Melqivra>
 
@@ -60,6 +62,10 @@ license does not grant redistribution rights for those assets.
   editors; read-only generation plans; immutable history/diff review; exact
   accept/restore actions; lyric locks; optimistic conflict recovery; and
   tab-scoped unsaved-draft recovery.
+- SQLite/PostgreSQL durable project conversations with fenced active turns,
+  stable replay cursors, exact message idempotency, cross-tenant non-disclosure,
+  cancellation, and recovery cards. Chat content never becomes project or
+  approval authority.
 
 S05 has now produced two validated 20-second HeartMuLa vocal takes through the
 durable Modal T4 path and persisted them with immutable manifests. HeartMuLa is
@@ -124,12 +130,19 @@ npm run dev
 
 Open <http://127.0.0.1:5173>. Vite proxies relative `/v1` calls to the local
 FastAPI service. The browser never receives planner, provider, database, or
-object-storage credentials. Project and document selection are encoded in the
-URL for refresh recovery. Unsaved editor content is kept only in tab-scoped
-session storage and is never treated as authoritative; a stale save preserves
-the draft and requires explicit comparison with the latest server revision.
-Portable project archives are uploaded as raw bounded request bodies and are
-fully validated before one atomic repository transaction.
+object-storage credentials. Project, conversation/document view, and document
+selection are encoded in the URL for refresh recovery. Conversation events are
+replayed from durable server cursors; browser text cannot accept a revision or
+authorize work. Unsaved editor content is kept only in tab-scoped session
+storage and is never treated as authoritative; a stale save preserves the draft
+and requires explicit comparison with the latest server revision. Portable
+project archives are uploaded as raw bounded request bodies and are fully
+validated before one atomic repository transaction.
+
+The application factory accepts a bounded `ChatExecutor` backed by the existing
+allowlisted agent harness. If a deployment does not inject one, the service
+still persists/replays the message and emits an explicit `planner_unavailable`
+warning instead of inventing a response or mutating project state.
 
 The earlier `agent-music` command remains available as a compatibility alias
 during the pre-release period.
@@ -166,9 +179,11 @@ immutable checksummed revisions, and optimistic working/accepted pointers behind
 the provider-neutral `ProjectRepository` port. It also includes exact one-way
 approvals plus restart-safe tool-call replay and append-only, content-minimal
 audit records. Durable job events use per-job sequences and can be replayed after
-an API restart. PostgreSQL is also the global request-rate authority across API
-processes; development mode uses a bounded in-memory adapter with the same
-contract.
+an API restart. Migration `0010_create_chat_replay_store.sql` adds immutable
+chat turns/events and fenced active-turn state; PostgreSQL backup/restore covers
+that history with the rest of the service database. PostgreSQL is also the
+global request-rate authority across API processes; development mode uses a
+bounded in-memory adapter with the same contract.
 
 The local quickstart keeps the scheduler embedded in the API. A service
 deployment separates the process roles while retaining PostgreSQL as the single
@@ -359,6 +374,10 @@ The scheduler performs:
 | GET | /v1/gpu/jobs/{id} | Inspect own job |
 | GET | /v1/gpu/jobs/{id}/events | Stream durable progress with SSE replay |
 | DELETE | /v1/gpu/jobs/{id} | Request cancellation |
+| GET | /v1/projects/{id}/chat | Open durable project conversation state |
+| POST | /v1/projects/{id}/chat/messages | Submit one idempotent bounded message |
+| GET | /v1/projects/{id}/chat/events | Replay typed cards after a stable cursor |
+| DELETE | /v1/projects/{id}/chat/turns/{turn_id} | Request response cancellation |
 | GET | /v1/artifacts/{id} | Download one authorized, checksum-verified artifact |
 | GET | /v1/gpu/runner | Runner/session/idle deadline |
 | GET | /v1/operations/metrics | Authenticated, content-free process metrics |

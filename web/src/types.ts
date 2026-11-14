@@ -56,6 +56,48 @@ export interface DocumentState {
   history: RevisionSummary[];
 }
 
+export type ChatEventType =
+  | "user_message"
+  | "text"
+  | "proposal"
+  | "diff"
+  | "approval"
+  | "result"
+  | "warning"
+  | "error"
+  | "recovery";
+
+export interface ChatConversation {
+  id: string;
+  project_id: string;
+  active_turn_id: string | null;
+  cancel_requested: boolean;
+  last_event_sequence: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ChatEvent {
+  conversation_id: string;
+  sequence: number;
+  turn_id: string;
+  event_type: ChatEventType;
+  payload: JsonObject;
+  created_at: number;
+}
+
+export interface ChatEventPage {
+  conversation: ChatConversation;
+  items: ChatEvent[];
+  next_cursor: string | null;
+}
+
+export interface ChatSubmission {
+  conversation: ChatConversation;
+  turn_id: string;
+  replayed: boolean;
+}
+
 export interface ApiErrorEnvelope {
   error: {
     code: string;
