@@ -19,6 +19,7 @@ with a new ADR that links to and supersedes the old one.
 | [0006](0006-require-client-approved-multi-backend-routing.md) | Require client-approved multi-backend routing | Accepted |
 | [0007](0007-postgresql-is-the-service-authority.md) | PostgreSQL is the durable service authority | Accepted |
 | [0008](0008-web-studio-is-a-same-origin-client.md) | Same-origin typed web studio | Accepted |
+| [0009](0009-evaluation-evidence-is-immutable-and-claim-bounded.md) | Immutable, claim-bounded evaluation evidence | Accepted |
 
 Use [0000-template.md](0000-template.md) for new decisions.
 
