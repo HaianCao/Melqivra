@@ -1,22 +1,35 @@
 import type {
   ApiErrorEnvelope,
+  DocumentState,
+  DocumentType,
+  JsonObject,
+  JsonValue,
   Project,
   ProjectDetail,
   ProjectPage,
+  Revision,
   Session,
 } from "./types";
 
 export class ApiError extends Error {
   readonly code: string;
+  readonly details: Record<string, JsonValue> | null;
   readonly requestId: string | null;
   readonly status: number;
 
-  constructor(status: number, code: string, message: string, requestId: string | null) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    requestId: string | null,
+    details: Record<string, JsonValue> | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.details = details;
   }
 }
 
@@ -36,7 +49,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (identity !== null) {
     headers.set("X-User-Id", identity);
   }
-  if (init.body !== undefined && !headers.has("Content-Type")) {
+  if (typeof init.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   const method = (init.method ?? "GET").toUpperCase();
@@ -61,9 +74,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       detail?.code ?? "request_failed",
       detail?.message ?? "The studio request failed.",
       detail?.request_id ?? response.headers.get("X-Request-ID"),
+      detail?.details ?? null,
     );
   }
   return (await response.json()) as T;
+}
+
+function documentPath(projectId: string, documentType: DocumentType): string {
+  return `/v1/projects/${encodeURIComponent(projectId)}/documents/${documentType}`;
 }
 
 export const studioApi = {
@@ -88,6 +106,70 @@ export const studioApi = {
     return request<Project>("/v1/projects", {
       method: "POST",
       body: JSON.stringify({ title }),
+    });
+  },
+  importProject(archive: File): Promise<ProjectDetail> {
+    return request<ProjectDetail>("/v1/projects/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: archive,
+    });
+  },
+  document(projectId: string, documentType: DocumentType): Promise<DocumentState> {
+    return request<DocumentState>(documentPath(projectId, documentType));
+  },
+  revision(
+    projectId: string,
+    documentType: DocumentType,
+    revisionId: string,
+  ): Promise<Revision> {
+    return request<Revision>(
+      `${documentPath(projectId, documentType)}/revisions/${encodeURIComponent(revisionId)}`,
+    );
+  },
+  saveRevision(
+    projectId: string,
+    documentType: DocumentType,
+    payload: JsonObject,
+    expectedWorkingRevisionId: string | null,
+    reason: string,
+  ): Promise<DocumentState> {
+    return request<DocumentState>(`${documentPath(projectId, documentType)}/revisions`, {
+      method: "POST",
+      body: JSON.stringify({
+        payload,
+        expected_working_revision_id: expectedWorkingRevisionId,
+        reason,
+      }),
+    });
+  },
+  acceptRevision(
+    projectId: string,
+    documentType: DocumentType,
+    revisionId: string,
+    expectedWorkingRevisionId: string,
+  ): Promise<DocumentState> {
+    return request<DocumentState>(`${documentPath(projectId, documentType)}/accept`, {
+      method: "POST",
+      body: JSON.stringify({
+        revision_id: revisionId,
+        expected_working_revision_id: expectedWorkingRevisionId,
+      }),
+    });
+  },
+  restoreRevision(
+    projectId: string,
+    documentType: DocumentType,
+    revisionId: string,
+    expectedWorkingRevisionId: string | null,
+  ): Promise<DocumentState> {
+    return request<DocumentState>(`${documentPath(projectId, documentType)}/restore`, {
+      method: "POST",
+      body: JSON.stringify({
+        revision_id: revisionId,
+        expected_working_revision_id: expectedWorkingRevisionId,
+        reason: `restore revision ${revisionId}`,
+      }),
     });
   },
 };

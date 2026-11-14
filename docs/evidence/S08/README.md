@@ -94,12 +94,60 @@ The direct web dependency purpose and license review is recorded in
 `web-dependency-review.json`; the exact transitive graph remains checksummed by
 `web/package-lock.json` and receives weekly Dependabot proposals.
 
+## Second checkpoint: revision editors and atomic import
+
+The browser now consumes authoritative document contracts for brief, blueprint,
+lyrics, and generation-plan histories. Brief, blueprint, and lyrics edits are
+structured forms normalized by the existing creative-domain validators before a
+new immutable revision can commit. Generation plans are visible but read-only.
+Lyrics expose per-line locks; a line that was locked in the working revision
+cannot change or disappear, and an unlock must be saved before content editing.
+Document IDs remain stable across revisions.
+
+The service exposes tenant-scoped document state, historical revision reads,
+optimistic revision creation, exact acceptance, and restore-as-new-revision.
+Conflicts return the latest working pointer with a stable `revision_conflict`
+contract. The browser preserves the submitted draft, loads the latest revision
+beside it, and requires the user to choose either the latest content or an
+explicit rebase of the preserved draft before retrying. History selection drives
+a structured JSON diff, while accept and restore remain server mutations behind
+the same authentication and CSRF boundary.
+
+Project and document selection are encoded in the URL. Unsaved drafts use only
+tab-scoped session storage, never credentials or durable authority, so refresh
+can recover a draft with its original base revision. The project dashboard also
+accepts raw portable archives. ZIP structure, manifest size and fields, finite
+canonical JSON, identifiers, checksums, linear ancestry, and working/accepted
+pointers are all validated before SQLite or PostgreSQL performs one transaction.
+Corruption and identifier collisions leave no partial project root.
+
+Backend checkpoint `46acc86` passed the complete Python gate: 328 tests were
+discovered, 290 passed, and thirty-eight infrastructure tests skipped without
+configured services. Strict mypy covers 86 source files, Ruff format/lint pass,
+critical scheduler/job-store branch coverage remains 87%, builds pass, and the
+dependency audit reports no known vulnerabilities. A disposable PostgreSQL
+17 service passed all seven project repository contracts, including atomic
+import rollback, and was removed.
+
+A fresh locked web install passes nine component and contract tests, including
+the automated axe scan, structured editors, lyric unlock behavior, history,
+accept/restore, stale-draft comparison and explicit rebase, URL/session refresh
+recovery, raw archive upload, and CSRF propagation. Type checking, production
+build, and high-severity dependency audit pass with zero known vulnerabilities.
+The Vite page and FastAPI health endpoint both returned HTTP 200. The available
+browser-control host rejected the interactive preview, so desktop and narrow
+visual QA remain unclaimed. Exact results and cleanup are recorded in
+`revision-editor-results.json`.
+
 ## Current blockers and limits
 
-- Browser chat, revision editors, approvals, generation progress, and playable
-  take comparison are not implemented yet; the composer is visibly disabled.
+- Browser chat, durable chat cards, generation approval/progress, and playable
+  take comparison are not implemented yet.
 - Production identity issuance is deployment-owned; S08 must provide and test
   a concrete injected session adapter without implementing a password database.
+- Interactive desktop and narrow-viewport inspection remains pending because
+  the environment exposed no browser-control host. Automated accessibility,
+  component, type, build, and responsive CSS checks pass.
 - Real backend capability limits remain unchanged. Unsupported operations must
   remain explicit, and no new GPU or provider claim is authorized by this stage
   start.
