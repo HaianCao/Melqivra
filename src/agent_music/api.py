@@ -1,6 +1,7 @@
 """Versioned FastAPI service boundary for durable GPU jobs."""
 
 import asyncio
+import hmac
 import json
 import logging
 import re
@@ -28,7 +29,7 @@ from agent_music.authentication import (
     Principal,
 )
 from agent_music.config import HarnessSettings
-from agent_music.domain import ArtifactId, UserId
+from agent_music.domain import ArtifactId, Project, ProjectId, ProjectIndex, UserId
 from agent_music.job_store import (
     InvalidJobCursorError,
     InvalidJobEventCursorError,
@@ -40,6 +41,11 @@ from agent_music.observability import (
     classify_http_route,
     resolve_trace_context,
 )
+from agent_music.project_repository import (
+    InvalidProjectCursorError,
+    ProjectRepository,
+)
+from agent_music.project_repository_factory import build_project_repository
 from agent_music.rate_limit import (
     RateLimitDecision,
     RateLimiter,
@@ -142,6 +148,53 @@ class ServiceMetricsResponse(BaseModel):
     routes: dict[str, RouteMetricsResponse]
 
 
+class SessionResponse(BaseModel):
+    """Safe browser bootstrap for the authenticated principal."""
+
+    user_id: str
+    subject: str
+    authentication_method: str
+    csrf_token: str | None
+
+
+class CreateProjectRequest(BaseModel):
+    """Create one tenant-owned song project."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+
+
+class ProjectResponse(BaseModel):
+    """Tenant-visible project root."""
+
+    id: str
+    title: str
+    created_at: float
+
+
+class ProjectPageResponse(BaseModel):
+    """Stable tenant-scoped project page."""
+
+    items: list[ProjectResponse]
+    next_cursor: str | None
+
+
+class RevisionSelectionResponse(BaseModel):
+    """Current immutable revision pointers for one document family."""
+
+    document_type: str
+    working_revision_id: str | None
+    accepted_revision_id: str | None
+
+
+class ProjectDetailResponse(BaseModel):
+    """Project root and current revision pointers."""
+
+    project: ProjectResponse
+    selections: list[RevisionSelectionResponse]
+
+
 class ApiError(RuntimeError):
     """Safe public service error with a stable machine-readable code."""
 
@@ -184,7 +237,8 @@ class RequestContractMiddleware:
         state = scope.setdefault("state", {})
         state["request_id"] = request_id
         state["trace_id"] = trace.trace_id
-        route_class = classify_http_route(str(scope.get("path", "")))
+        path = str(scope.get("path", ""))
+        route_class = classify_http_route(path)
         method = str(scope.get("method", "UNKNOWN")).upper()
         started_at = time.perf_counter()
         status_code = 500
@@ -199,6 +253,16 @@ class RequestContractMiddleware:
                 headers["X-Content-Type-Options"] = "nosniff"
                 headers["Cache-Control"] = "no-store"
                 headers["Traceparent"] = trace.traceparent
+                if path.startswith("/v1/"):
+                    headers["Content-Security-Policy"] = (
+                        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+                    )
+                    headers["Cross-Origin-Resource-Policy"] = "same-origin"
+                    headers["Permissions-Policy"] = (
+                        "camera=(), microphone=(), geolocation=(), payment=()"
+                    )
+                    headers["Referrer-Policy"] = "no-referrer"
+                    headers["X-Frame-Options"] = "DENY"
                 decision = state.get("rate_limit_decision")
                 if isinstance(decision, RateLimitDecision):
                     headers["RateLimit-Limit"] = str(decision.limit)
@@ -324,6 +388,36 @@ def _serialize_job(harness: GpuHarness, job: GpuJob) -> JobResponse:
     )
 
 
+def _serialize_project(project: Project) -> ProjectResponse:
+    return ProjectResponse(
+        id=str(project.id),
+        title=project.title,
+        created_at=project.created_at,
+    )
+
+
+def _serialize_project_detail(project: Project, index: ProjectIndex) -> ProjectDetailResponse:
+    return ProjectDetailResponse(
+        project=_serialize_project(project),
+        selections=[
+            RevisionSelectionResponse(
+                document_type=selection.document_type.value,
+                working_revision_id=(
+                    str(selection.working_revision_id)
+                    if selection.working_revision_id is not None
+                    else None
+                ),
+                accepted_revision_id=(
+                    str(selection.accepted_revision_id)
+                    if selection.accepted_revision_id is not None
+                    else None
+                ),
+            )
+            for selection in index.selections
+        ],
+    )
+
+
 def create_app(
     settings: HarnessSettings | None = None,
     harness: GpuHarness | None = None,
@@ -331,6 +425,7 @@ def create_app(
     artifact_reader: ArtifactReader | None = None,
     rate_limiter: RateLimiter | None = None,
     telemetry: InMemoryServiceTelemetry | None = None,
+    project_repository: ProjectRepository | None = None,
 ) -> FastAPI:
     """Build an application with owned or explicitly injected service adapters."""
 
@@ -344,10 +439,16 @@ def create_app(
     resolved_artifact_reader = artifact_reader or resolved_harness.artifact_reader
     resolved_rate_limiter = rate_limiter or build_rate_limiter(resolved_settings)
     resolved_telemetry = telemetry or InMemoryServiceTelemetry()
+    resolved_project_repository = project_repository
+    owns_project_repository = project_repository is None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal resolved_project_repository
         app.state.harness = resolved_harness
+        if resolved_project_repository is None:
+            resolved_project_repository = build_project_repository(resolved_settings)
+        app.state.project_repository = resolved_project_repository
         if resolved_settings.api_embedded_worker:
             await resolved_harness.start()
         try:
@@ -358,7 +459,11 @@ def create_app(
                     stop_runner=resolved_settings.api_embedded_worker,
                 )
             finally:
-                resolved_rate_limiter.close()
+                try:
+                    if owns_project_repository and resolved_project_repository is not None:
+                        resolved_project_repository.close()
+                finally:
+                    resolved_rate_limiter.close()
 
     app = FastAPI(
         title="Melqivra Service API",
@@ -414,6 +519,20 @@ def create_app(
                 "authentication_required",
                 str(error),
             ) from error
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and principal.csrf_required:
+            if principal.csrf_token is None:
+                raise ApiError(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "csrf_protection_unavailable",
+                    "Session protection is temporarily unavailable",
+                )
+            supplied_csrf = request.headers.get("x-csrf-token", "")
+            if not supplied_csrf or not hmac.compare_digest(supplied_csrf, principal.csrf_token):
+                raise ApiError(
+                    status.HTTP_403_FORBIDDEN,
+                    "csrf_validation_failed",
+                    "CSRF validation failed",
+                )
         try:
             decision = resolved_rate_limiter.consume(str(principal.user_id))
         except RateLimiterUnavailableError as error:
@@ -431,11 +550,131 @@ def create_app(
             )
         return principal
 
+    def get_project_repository(request: Request) -> ProjectRepository:
+        repository = resolved_project_repository
+        if repository is None:
+            repository = getattr(request.app.state, "project_repository", None)
+        if repository is None:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "project_service_unavailable",
+                "Project service is temporarily unavailable",
+            )
+        return repository
+
     PrincipalDependency = Annotated[Principal, Depends(get_principal)]
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get(
+        "/v1/session",
+        response_model=SessionResponse,
+        responses={401: {"model": ErrorResponse}},
+    )
+    async def get_session(principal: PrincipalDependency) -> SessionResponse:
+        return SessionResponse(
+            user_id=str(principal.user_id),
+            subject=principal.subject,
+            authentication_method=principal.authentication_method,
+            csrf_token=principal.csrf_token,
+        )
+
+    @app.post(
+        "/v1/projects",
+        response_model=ProjectResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def create_project(
+        body: CreateProjectRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ProjectResponse:
+        try:
+            project = await asyncio.to_thread(
+                get_project_repository(request).create_project,
+                owner_id=principal.user_id,
+                title=body.title,
+            )
+        except ValueError as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_project",
+                "Project title is invalid",
+            ) from error
+        return _serialize_project(project)
+
+    @app.get(
+        "/v1/projects",
+        response_model=ProjectPageResponse,
+        responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}},
+    )
+    async def list_projects(
+        request: Request,
+        principal: PrincipalDependency,
+        limit: Annotated[int | None, Query(ge=1)] = None,
+        cursor: str | None = None,
+    ) -> ProjectPageResponse:
+        page_limit = limit or min(20, resolved_settings.api_max_page_size)
+        if page_limit > resolved_settings.api_max_page_size:
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_page_size",
+                "Requested page size exceeds the configured maximum",
+            )
+        try:
+            page = await asyncio.to_thread(
+                get_project_repository(request).list_projects,
+                owner_id=principal.user_id,
+                limit=page_limit,
+                cursor=cursor,
+            )
+        except InvalidProjectCursorError as error:
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_cursor",
+                "Project cursor is invalid",
+            ) from error
+        return ProjectPageResponse(
+            items=[_serialize_project(project) for project in page.items],
+            next_cursor=page.next_cursor,
+        )
+
+    @app.get(
+        "/v1/projects/{project_id}",
+        response_model=ProjectDetailResponse,
+        responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+    async def get_project(
+        project_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ProjectDetailResponse:
+        repository = get_project_repository(request)
+        try:
+            project = await asyncio.to_thread(
+                repository.get_project,
+                owner_id=principal.user_id,
+                project_id=ProjectId(project_id),
+            )
+            index = await asyncio.to_thread(
+                repository.get_index,
+                owner_id=principal.user_id,
+                project_id=ProjectId(project_id),
+            )
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        return _serialize_project_detail(project, index)
 
     @app.get(
         "/v1/operations/metrics",

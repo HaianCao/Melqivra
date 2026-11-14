@@ -27,6 +27,8 @@ from agent_music.domain import (
 from agent_music.postgres_migrations import PostgresConnection, PostgresMigrator, PostgresPool
 from agent_music.project_repository import (
     CorruptRevisionError,
+    InvalidProjectCursorError,
+    ProjectPage,
     RevisionConflictError,
     canonical_json,
     content_checksum,
@@ -109,6 +111,54 @@ class PostgresProjectRepository:
         if row is None:
             raise KeyError(str(project_id))
         return self._row_to_project(row)
+
+    def list_projects(
+        self,
+        *,
+        owner_id: UserId,
+        limit: int,
+        cursor: str | None = None,
+    ) -> ProjectPage:
+        """List a stable project page without accepting another tenant's cursor."""
+
+        validate_identifier(str(owner_id))
+        if limit < 1 or limit > 100:
+            raise ValueError("Project page limit must be between 1 and 100")
+        after_created_at = -1.0
+        after_id = ""
+        with self._pool.connection() as connection:
+            if cursor is not None:
+                cursor_row = connection.execute(
+                    """
+                    SELECT created_at, id FROM projects
+                    WHERE id = %s AND owner_id = %s
+                    """,
+                    (cursor, str(owner_id)),
+                ).fetchone()
+                if cursor_row is None:
+                    raise InvalidProjectCursorError("Project cursor is invalid")
+                after_created_at = float(cursor_row["created_at"])
+                after_id = str(cursor_row["id"])
+            rows = connection.execute(
+                """
+                SELECT * FROM projects
+                WHERE owner_id = %s AND (
+                    created_at > %s OR (created_at = %s AND id > %s)
+                )
+                ORDER BY created_at ASC, id ASC
+                LIMIT %s
+                """,
+                (
+                    str(owner_id),
+                    after_created_at,
+                    after_created_at,
+                    after_id,
+                    limit + 1,
+                ),
+            ).fetchall()
+        page_rows = rows[:limit]
+        next_cursor = str(page_rows[-1]["id"]) if len(rows) > limit else None
+        return ProjectPage(tuple(self._row_to_project(row) for row in page_rows), next_cursor)
 
     def commit_revision(
         self,

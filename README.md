@@ -9,9 +9,10 @@ plans, multiple audio takes, focused edits, and provenance-rich exports.
 
 The project is being built in evidence-gated stages. The current implementation
 includes immutable song-project revisions, a safe provider-neutral agent tool
-boundary, and a CPU-only creative workflow that turns an idea or authorized
-lyrics into a reviewable brief, blueprint, lyrics revision, and capability-aware
-generation plan. Real product audio generation is not yet implemented.
+boundary, a CPU-only creative workflow, scoped real T4 audio adapters, and a
+durable PostgreSQL/S3 multi-user service. S08 has begun the browser studio with
+an authenticated project dashboard API and an accessible React/TypeScript shell;
+the complete browser chat-to-audio flow is not finished yet.
 
 Repository: <https://github.com/HaianCao/Melqivra>
 
@@ -50,6 +51,11 @@ license does not grant redistribution rights for those assets.
 - Vietnamese syllable, tone, rhyme, Unicode, and mixed-language warnings.
 - Identity/copyright safeguards and explicit lyrics-rights declarations.
 - Capability-aware 2–4 take planning and human-readable contract review.
+- PostgreSQL-authorized multi-process jobs, projects, approvals, audit, SSE,
+  artifact publication, quotas, and disaster recovery.
+- Tenant-scoped browser session and project dashboard contracts.
+- Accessible responsive web-studio shell with locked TypeScript dependencies,
+  component tests, and production build.
 
 S05 has now produced two validated 20-second HeartMuLa vocal takes through the
 durable Modal T4 path and persisted them with immutable manifests. HeartMuLa is
@@ -101,6 +107,20 @@ uv sync --extra dev
 uv run melqivra doctor
 uv run melqivra serve --host 127.0.0.1 --port 8000
 ~~~
+
+In another terminal, start the S08 browser shell. Its development client sends
+only the explicit local identity `usr_local`; production builds expect the
+deployment-injected same-origin session described by ADR-0008.
+
+~~~shell
+cd web
+npm ci
+npm run dev
+~~~
+
+Open <http://127.0.0.1:5173>. Vite proxies relative `/v1` calls to the local
+FastAPI service. The browser never receives planner, provider, database, or
+object-storage credentials.
 
 The earlier `agent-music` command remains available as a compatibility alias
 during the pre-release period.

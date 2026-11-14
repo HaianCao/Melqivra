@@ -11,7 +11,11 @@ import psycopg
 
 from agent_music.domain import DocumentType, ProjectId, RevisionId, UserId
 from agent_music.postgres_project_repository import PostgresProjectRepository
-from agent_music.project_repository import CorruptRevisionError, RevisionConflictError
+from agent_music.project_repository import (
+    CorruptRevisionError,
+    InvalidProjectCursorError,
+    RevisionConflictError,
+)
 
 POSTGRES_DSN = os.getenv("MELQIVRA_TEST_POSTGRES_DSN", "")
 
@@ -111,6 +115,43 @@ class PostgresProjectRepositoryTests(unittest.TestCase):
         ):
             with self.subTest(operation=operation), self.assertRaises(KeyError):
                 operation()
+
+    def test_project_pagination_is_stable_and_tenant_scoped(self) -> None:
+        second = self.repository.create_project(
+            owner_id=self.alice,
+            title="Second",
+            project_id=ProjectId("prj_pg_second"),
+            created_at=2.0,
+        )
+        third = self.repository.create_project(
+            owner_id=self.alice,
+            title="Third",
+            project_id=ProjectId("prj_pg_third"),
+            created_at=3.0,
+        )
+        self.repository.create_project(
+            owner_id=UserId("usr_bob"),
+            title="Private",
+            project_id=ProjectId("prj_pg_private"),
+            created_at=1.5,
+        )
+
+        first_page = self.repository.list_projects(owner_id=self.alice, limit=2)
+        self.assertEqual((self.project, second), first_page.items)
+        self.assertEqual(str(second.id), first_page.next_cursor)
+        second_page = self.repository.list_projects(
+            owner_id=self.alice,
+            limit=2,
+            cursor=first_page.next_cursor,
+        )
+        self.assertEqual((third,), second_page.items)
+        self.assertIsNone(second_page.next_cursor)
+        with self.assertRaises(InvalidProjectCursorError):
+            self.repository.list_projects(
+                owner_id=UserId("usr_bob"),
+                limit=2,
+                cursor=str(second.id),
+            )
 
     def test_competing_writers_allow_exactly_one_optimistic_commit(self) -> None:
         first = self.repository.commit_revision(

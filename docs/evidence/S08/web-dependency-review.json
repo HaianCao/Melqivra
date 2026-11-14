@@ -1,0 +1,97 @@
+{
+  "alternatives": [
+    {
+      "decision": "rejected_for_this_stage",
+      "name": "server-rendered templates",
+      "reason": "The streaming conversation, revision inspector, approval cards, and audio comparison workspace require richer client state and component-level accessibility tests."
+    },
+    {
+      "decision": "rejected_for_this_stage",
+      "name": "cross-origin hosted SPA",
+      "reason": "A separate origin would add CORS and browser credential exposure without a product requirement; ADR-0008 selects one self-hosted origin."
+    }
+  ],
+  "packages": [
+    {
+      "license_expression": "MIT",
+      "name": "react",
+      "purpose": "Accessible component and state composition for the browser studio",
+      "version": "19.3.1"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "react-dom",
+      "purpose": "Browser rendering for React components",
+      "version": "19.3.1"
+    },
+    {
+      "license_expression": "Apache-2.0",
+      "name": "typescript",
+      "purpose": "Strict static typing for browser and build contracts",
+      "version": "7.0.2"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "vite",
+      "purpose": "Development proxy and reproducible production client build",
+      "version": "8.3.8"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "@vitejs/plugin-react",
+      "purpose": "React compilation integration for Vite",
+      "version": "6.3.0"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "vitest",
+      "purpose": "Browser component and typed client contract tests",
+      "version": "5.1.0"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "jsdom",
+      "purpose": "Deterministic DOM environment for CPU-safe component tests",
+      "version": "29.0.1"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "@testing-library/react",
+      "purpose": "User-observable React component testing",
+      "version": "16.3.3"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "@testing-library/user-event",
+      "purpose": "Keyboard and form interaction testing",
+      "version": "14.6.10"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "vitest-axe",
+      "purpose": "Automated accessibility-rule assertions in component tests",
+      "version": "0.1.0"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "@types/node",
+      "purpose": "Typed Vite configuration environment",
+      "version": "26.6.6"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "@types/react",
+      "purpose": "React TypeScript declarations",
+      "version": "19.3.0"
+    },
+    {
+      "license_expression": "MIT",
+      "name": "@types/react-dom",
+      "purpose": "React DOM TypeScript declarations",
+      "version": "19.3.0"
+    }
+  ],
+  "schema_version": 1,
+  "selection": "same_origin_react_typescript_vite",
+  "status": "accepted_for_s08_web_studio"
+}

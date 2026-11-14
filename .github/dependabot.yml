@@ -13,4 +13,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      web-runtime:
+        dependency-type: production
+      web-development:
+        dependency-type: development
 

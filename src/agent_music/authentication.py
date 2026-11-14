@@ -21,6 +21,8 @@ class Principal:
     user_id: UserId
     subject: str
     authentication_method: str
+    csrf_required: bool = False
+    csrf_token: str | None = None
 
 
 class Authenticator(Protocol):

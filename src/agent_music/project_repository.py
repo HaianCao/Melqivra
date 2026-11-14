@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -37,6 +38,18 @@ class CorruptRevisionError(RuntimeError):
     """Stored revision content no longer matches its checksum."""
 
 
+class InvalidProjectCursorError(ValueError):
+    """A project cursor is missing or does not belong to the tenant."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectPage:
+    """One stable tenant-scoped project page."""
+
+    items: tuple[Project, ...]
+    next_cursor: str | None
+
+
 class ProjectRepository(Protocol):
     """Tenant-scoped authority for projects and immutable document revisions."""
 
@@ -52,6 +65,14 @@ class ProjectRepository(Protocol):
     ) -> Project: ...
 
     def get_project(self, *, owner_id: UserId, project_id: ProjectId) -> Project: ...
+
+    def list_projects(
+        self,
+        *,
+        owner_id: UserId,
+        limit: int,
+        cursor: str | None = None,
+    ) -> ProjectPage: ...
 
     def commit_revision(
         self,
@@ -262,6 +283,51 @@ class SqliteProjectRepository:
         if row is None:
             raise KeyError(str(project_id))
         return self._row_to_project(row)
+
+    def list_projects(
+        self,
+        *,
+        owner_id: UserId,
+        limit: int,
+        cursor: str | None = None,
+    ) -> ProjectPage:
+        """List a stable project page without accepting another tenant's cursor."""
+
+        validate_identifier(str(owner_id))
+        if limit < 1 or limit > 100:
+            raise ValueError("Project page limit must be between 1 and 100")
+        after_created_at = -1.0
+        after_id = ""
+        with self._lock:
+            if cursor is not None:
+                cursor_row = self._connection.execute(
+                    "SELECT created_at, id FROM projects WHERE id = ? AND owner_id = ?",
+                    (cursor, str(owner_id)),
+                ).fetchone()
+                if cursor_row is None:
+                    raise InvalidProjectCursorError("Project cursor is invalid")
+                after_created_at = float(cursor_row["created_at"])
+                after_id = str(cursor_row["id"])
+            rows = self._connection.execute(
+                """
+                SELECT * FROM projects
+                WHERE owner_id = ? AND (
+                    created_at > ? OR (created_at = ? AND id > ?)
+                )
+                ORDER BY created_at ASC, id ASC
+                LIMIT ?
+                """,
+                (
+                    str(owner_id),
+                    after_created_at,
+                    after_created_at,
+                    after_id,
+                    limit + 1,
+                ),
+            ).fetchall()
+        page_rows = rows[:limit]
+        next_cursor = str(page_rows[-1]["id"]) if len(rows) > limit else None
+        return ProjectPage(tuple(self._row_to_project(row) for row in page_rows), next_cursor)
 
     def commit_revision(
         self,

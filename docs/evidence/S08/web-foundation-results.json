@@ -1,0 +1,41 @@
+{
+  "browser_preview": {
+    "api_health_http_status": 200,
+    "interactive_qa_completed": false,
+    "interactive_qa_limit": "The environment had no available browser-control host.",
+    "vite_http_status": 200
+  },
+  "checkpoint": "web-foundation",
+  "cleanup": {
+    "disposable_containers_after": 0,
+    "disposable_preview_processes_after": 0,
+    "disposable_volumes_after": 0,
+    "preview_state_removed": true
+  },
+  "node": {
+    "audit_high_or_critical_vulnerabilities": 0,
+    "component_tests_failed": 0,
+    "component_tests_passed": 3,
+    "locked_install": "npm ci",
+    "production_build": "passed",
+    "typecheck": "passed"
+  },
+  "postgresql_contract": {
+    "tests_failed": 0,
+    "tests_passed": 6,
+    "tests_skipped": 0
+  },
+  "python": {
+    "critical_branch_coverage_percent": 87,
+    "dependency_vulnerabilities": 0,
+    "mypy_source_files": 85,
+    "package_build": "passed",
+    "tests_discovered": 319,
+    "tests_failed": 0,
+    "tests_passed": 282,
+    "tests_skipped": 37
+  },
+  "recorded_at": "2026-11-14",
+  "schema_version": 1,
+  "status": "passed"
+}
