@@ -15,8 +15,9 @@ an authenticated project dashboard, atomic archive import, revision-backed
 brief/blueprint/lyrics editors, locks, history/diff review, accept/restore, and
 refresh-safe draft recovery. It now also includes durable project chat with
 idempotent user turns, replayable event cursors, interruption recovery, and
-typed text/tool/diff/approval/result/warning/error cards. Generation and take
-playback remain incomplete.
+typed text/tool/diff/approval/result/warning/error cards. Exact generation
+review, approval-bound submission, durable queue progress, cancellation, and
+retry are now available; take playback and comparison remain incomplete.
 
 Repository: <https://github.com/HaianCao/Melqivra>
 
@@ -66,6 +67,10 @@ license does not grant redistribution rights for those assets.
   stable replay cursors, exact message idempotency, cross-tenant non-disclosure,
   cancellation, and recovery cards. Chat content never becomes project or
   approval authority.
+- Project-scoped generation review that recompiles accepted revisions, exposes
+  exact backend/model/license/seed pins, requires approval of the complete
+  request checksum, and restores durable queue/progress/cancel/retry state after
+  refresh. The generic job endpoint rejects `music.generate`.
 
 S05 has now produced two validated 20-second HeartMuLa vocal takes through the
 durable Modal T4 path and persisted them with immutable manifests. HeartMuLa is
@@ -369,15 +374,21 @@ The scheduler performs:
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | /v1/gpu/jobs | Enqueue one job |
+| POST | /v1/gpu/jobs | Enqueue an allowed non-generation job |
 | GET | /v1/gpu/jobs | List own jobs with cursor pagination |
 | GET | /v1/gpu/jobs/{id} | Inspect own job |
 | GET | /v1/gpu/jobs/{id}/events | Stream durable progress with SSE replay |
+| GET | /v1/gpu/jobs/{id}/events/replay | Replay a bounded JSON event page |
 | DELETE | /v1/gpu/jobs/{id} | Request cancellation |
+| POST | /v1/gpu/jobs/{id}/retry | Retry an approval-bound terminal generation job |
 | GET | /v1/projects/{id}/chat | Open durable project conversation state |
 | POST | /v1/projects/{id}/chat/messages | Submit one idempotent bounded message |
 | GET | /v1/projects/{id}/chat/events | Replay typed cards after a stable cursor |
 | DELETE | /v1/projects/{id}/chat/turns/{turn_id} | Request response cancellation |
+| GET | /v1/projects/{id}/generation | Review exact compatible generation requests |
+| POST | /v1/projects/{id}/generation/approvals | Propose approval for one exact request |
+| POST | /v1/projects/{id}/generation/approvals/{approval_id}/decision | Approve or reject the exact request |
+| POST | /v1/projects/{id}/generation/jobs | Submit the approved request idempotently |
 | GET | /v1/artifacts/{id} | Download one authorized, checksum-verified artifact |
 | GET | /v1/gpu/runner | Runner/session/idle deadline |
 | GET | /v1/operations/metrics | Authenticated, content-free process metrics |

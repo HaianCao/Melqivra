@@ -19,9 +19,14 @@ class ServiceObservabilityTests(unittest.TestCase):
             "/v1/gpu/jobs": "gpu_jobs_collection",
             "/v1/gpu/jobs/job_private": "gpu_job_item",
             "/v1/gpu/jobs/job_private/events": "gpu_job_events",
+            "/v1/gpu/jobs/job_private/events/replay": "gpu_job_events",
+            "/v1/gpu/jobs/job_private/retry": "gpu_job_retry",
             "/v1/artifacts/art_private": "artifact_item",
             "/v1/projects/import": "project_import",
             "/v1/projects/prj_private/chat/events": "project_chat",
+            "/v1/projects/prj_private/generation/approvals/apv_private/decision": (
+                "project_generation"
+            ),
             "/v1/projects/prj_private/documents/lyrics": "project_documents",
             "/v1/projects/prj_private/documents/lyrics/revisions/rev_private": (
                 "project_documents"

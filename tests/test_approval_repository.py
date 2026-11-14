@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from agent_music.approval_repository import (
     ApprovalDecision,
@@ -10,6 +12,7 @@ from agent_music.approval_repository import (
     ApprovalRequest,
     InMemoryApprovalRepository,
     RiskClass,
+    SqliteApprovalRepository,
 )
 from agent_music.domain import ProjectId, UserId
 
@@ -86,6 +89,54 @@ class InMemoryApprovalRepositoryTests(unittest.TestCase):
                 action="music.generate:changed",
                 risk=proposed.risk,
             )
+
+
+class SqliteApprovalRepositoryTests(unittest.TestCase):
+    def test_decision_and_latest_exact_action_survive_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "service.db"
+            request = ApprovalRequest(
+                "approval_durable",
+                "music.generate:" + "a" * 64,
+                RiskClass.GPU,
+                ProjectId("prj_song"),
+                UserId("usr_alice"),
+            )
+            repository = SqliteApprovalRepository(path, wall_clock=lambda: 123.0)
+            repository.propose(request)
+            repository.decide(
+                approval_id=request.approval_id,
+                user_id=request.user_id,
+                approved=True,
+            )
+            repository.close()
+
+            reopened = SqliteApprovalRepository(path)
+            latest = reopened.latest_for_action(
+                user_id=request.user_id,
+                project_id=request.project_id,
+                action=request.action,
+                risk=request.risk,
+            )
+            self.assertIsNotNone(latest)
+            assert latest is not None
+            self.assertEqual(ApprovalDecision.APPROVED, latest.decision)
+            self.assertEqual(
+                latest,
+                reopened.require_approved(
+                    approval_id=request.approval_id,
+                    user_id=request.user_id,
+                    project_id=request.project_id,
+                    action=request.action,
+                    risk=request.risk,
+                ),
+            )
+            with self.assertRaises(KeyError):
+                reopened.get_for_user(
+                    approval_id=request.approval_id,
+                    user_id=UserId("usr_bob"),
+                )
+            reopened.close()
 
 
 if __name__ == "__main__":

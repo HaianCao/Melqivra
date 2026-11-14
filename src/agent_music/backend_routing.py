@@ -44,6 +44,8 @@ class BackendOption:
     backend_revision: str
     status: BackendReleaseStatus
     note: str
+    model_ids: tuple[str, ...] = ()
+    license_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +106,8 @@ def propose_backends(
                 descriptor.source_revision,
                 policy.status,
                 policy.note,
+                descriptor.model_ids,
+                descriptor.license_ids,
             )
         )
     rank = {

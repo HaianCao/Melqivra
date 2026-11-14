@@ -16,15 +16,20 @@ import type {
   ChatEvent,
   DocumentState,
   DocumentType,
+  GenerationCandidate,
+  GenerationOverview,
+  Job,
+  JobEvent,
   JsonObject,
   Project,
   Revision,
+  RunnerSnapshot,
   Session,
 } from "./types";
 
 type LoadState = "loading" | "ready" | "error";
 type DocumentLoadState = "loading" | "ready" | "error";
-type WorkspaceMode = "chat" | "documents";
+type WorkspaceMode = "chat" | "documents" | "generation";
 
 const documentTypes: DocumentType[] = ["brief", "blueprint", "lyrics", "generation_plan"];
 const documentNames: Record<DocumentType, string> = {
@@ -57,9 +62,9 @@ function selectedDocumentFromUrl(): DocumentType {
 }
 
 function selectedViewFromUrl(): WorkspaceMode {
-  return new URLSearchParams(window.location.search).get("view") === "documents"
-    ? "documents"
-    : "chat";
+  const view = new URLSearchParams(window.location.search).get("view");
+  if (view === "documents" || view === "generation") return view;
+  return "chat";
 }
 
 function updateStudioUrl(
@@ -701,6 +706,488 @@ function ChatStudio({
   );
 }
 
+const activeJobStates = new Set(["queued", "running"]);
+const retryableJobStates = new Set(["failed", "cancelled", "dead_lettered"]);
+
+function generationRequestProject(job: Job): string | null {
+  const request = job.payload.generation_request;
+  if (typeof request !== "object" || request === null || Array.isArray(request)) return null;
+  return typeof request.project_id === "string" ? request.project_id : null;
+}
+
+function requestText(candidate: GenerationCandidate, key: string): string {
+  const value = candidate.request[key];
+  return typeof value === "string" || typeof value === "number" ? String(value) : "Unavailable";
+}
+
+function candidateTakes(candidate: GenerationCandidate): JsonObject[] {
+  const value = candidate.request.takes;
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is JsonObject => typeof item === "object" && item !== null && !Array.isArray(item),
+  );
+}
+
+function eventSummary(event: JobEvent): string {
+  const stage = event.payload.stage;
+  const progress = event.payload.progress;
+  if (typeof stage === "string" && typeof progress === "number") {
+    return `${stage.replaceAll("_", " ")} · ${Math.round(progress * 100)}%`;
+  }
+  if (typeof stage === "string") return stage.replaceAll("_", " ");
+  return event.event_type.replaceAll(".", " · ");
+}
+
+function jobStateLabel(job: Job): string {
+  if (job.cancel_requested && job.state === "running") return "Cancelling";
+  return job.state.replaceAll("_", " ");
+}
+
+function GenerationStudio({
+  project,
+  announce,
+  onOpenDocuments,
+}: {
+  project: Project;
+  announce: (message: string) => void;
+  onOpenDocuments: () => void;
+}) {
+  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [overview, setOverview] = useState<GenerationOverview | null>(null);
+  const [candidateId, setCandidateId] = useState<string | null>(null);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [events, setEvents] = useState<JobEvent[]>([]);
+  const [runner, setRunner] = useState<RunnerSnapshot | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadSequence = useRef(0);
+
+  async function allJobs(): Promise<Job[]> {
+    const collected: Job[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await studioApi.jobs(20, cursor);
+      collected.push(...page.items);
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor !== undefined);
+    return collected.filter(
+      (job) => job.kind === "music.generate" && generationRequestProject(job) === project.id,
+    );
+  }
+
+  async function replayJob(jobId: string): Promise<{ job: Job; events: JobEvent[] }> {
+    const received: JobEvent[] = [];
+    let after = "0";
+    let job: Job | null = null;
+    while (true) {
+      const page = await studioApi.jobEvents(jobId, after, 50);
+      job = page.job;
+      received.push(...page.items);
+      if (page.next_cursor === null) break;
+      after = page.next_cursor;
+    }
+    if (job === null) throw new Error("Job replay returned no snapshot");
+    return { job, events: received };
+  }
+
+  async function load(preferredJobId: string | null = selectedJobId): Promise<void> {
+    const sequence = loadSequence.current + 1;
+    loadSequence.current = sequence;
+    try {
+      const [nextOverview, nextJobs, nextRunner] = await Promise.all([
+        studioApi.generation(project.id),
+        allJobs(),
+        studioApi.runner(),
+      ]);
+      if (loadSequence.current !== sequence) return;
+      const nextCandidateId =
+        nextOverview.candidates.find((item) => item.backend_id === candidateId)?.backend_id ??
+        nextOverview.candidates[0]?.backend_id ??
+        null;
+      const selected =
+        nextJobs.find((job) => job.id === preferredJobId) ?? nextJobs.at(-1) ?? null;
+      let nextEvents: JobEvent[] = [];
+      let selectedSnapshot = selected;
+      if (selected !== null) {
+        const replayed = await replayJob(selected.id);
+        if (loadSequence.current !== sequence) return;
+        selectedSnapshot = replayed.job;
+        nextEvents = replayed.events;
+      }
+      setOverview(nextOverview);
+      setCandidateId(nextCandidateId);
+      setJobs(
+        nextJobs.map((job) => (job.id === selectedSnapshot?.id ? selectedSnapshot : job)),
+      );
+      setSelectedJobId(selectedSnapshot?.id ?? null);
+      setEvents(nextEvents);
+      setRunner(nextRunner);
+      setLoadError(null);
+      setLoadState("ready");
+    } catch (error) {
+      if (loadSequence.current !== sequence) return;
+      const message = readableError(error);
+      setLoadError(message);
+      setLoadState("error");
+      announce(message);
+    }
+  }
+
+  useEffect(() => {
+    setLoadState("loading");
+    setOverview(null);
+    setJobs([]);
+    setEvents([]);
+    setSelectedJobId(null);
+    void load(null);
+    return () => {
+      loadSequence.current += 1;
+    };
+  }, [project.id]);
+
+  const hasActiveWork = jobs.some((job) => activeJobStates.has(job.state));
+  useEffect(() => {
+    if (!hasActiveWork) return;
+    const timer = window.setInterval(() => {
+      void load(selectedJobId);
+    }, 800);
+    return () => window.clearInterval(timer);
+  }, [hasActiveWork, project.id, selectedJobId]);
+
+  const candidate =
+    overview?.candidates.find((item) => item.backend_id === candidateId) ?? null;
+  const selectedJob = jobs.find((job) => job.id === selectedJobId) ?? null;
+  const approvalJob =
+    candidate?.approval === null || candidate?.approval === undefined
+      ? null
+      : jobs.find((job) => job.payload.approval_id === candidate.approval?.approval_id) ?? null;
+
+  async function mutate(action: () => Promise<unknown>, success: string) {
+    setBusy(true);
+    try {
+      await action();
+      announce(success);
+      await load(selectedJobId);
+    } catch (error) {
+      announce(readableError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function proposeApproval() {
+    if (candidate === null) return;
+    void mutate(
+      () =>
+        studioApi.proposeGenerationApproval(
+          project.id,
+          candidate.backend_id,
+          candidate.request_checksum,
+        ),
+      "Exact generation approval created for review.",
+    );
+  }
+
+  function decideApproval(approved: boolean) {
+    if (candidate?.approval === null || candidate?.approval === undefined) return;
+    void mutate(
+      () =>
+        studioApi.decideGenerationApproval(
+          project.id,
+          candidate.approval!.approval_id,
+          candidate.backend_id,
+          candidate.request_checksum,
+          approved,
+        ),
+      approved ? "Exact generation contract approved." : "Generation contract rejected.",
+    );
+  }
+
+  function submitGeneration() {
+    if (candidate?.approval?.decision !== "approved") return;
+    setBusy(true);
+    studioApi
+      .submitGeneration(
+        project.id,
+        candidate.approval.approval_id,
+        candidate.backend_id,
+        candidate.request_checksum,
+      )
+      .then(async (job) => {
+        setSelectedJobId(job.id);
+        announce("Generation entered the durable GPU queue.");
+        await load(job.id);
+      })
+      .catch((error: unknown) => announce(readableError(error)))
+      .finally(() => setBusy(false));
+  }
+
+  function cancelSelectedJob() {
+    if (selectedJob === null) return;
+    void mutate(
+      () => studioApi.cancelJob(selectedJob.id),
+      "Cancellation requested for the selected generation job.",
+    );
+  }
+
+  function retrySelectedJob() {
+    if (selectedJob === null) return;
+    setBusy(true);
+    studioApi
+      .retryJob(selectedJob.id)
+      .then(async (job) => {
+        setSelectedJobId(job.id);
+        announce("A single idempotent retry entered the durable queue.");
+        await load(job.id);
+      })
+      .catch((error: unknown) => announce(readableError(error)))
+      .finally(() => setBusy(false));
+  }
+
+  if (loadState === "loading") {
+    return (
+      <>
+        <main className="conversation generation-workspace" aria-labelledby="generation-heading">
+          <div className="editor-message">Loading accepted generation contract…</div>
+        </main>
+        <aside className="inspector generation-queue" aria-label="Generation queue" />
+      </>
+    );
+  }
+
+  if (loadState === "error") {
+    return (
+      <>
+        <main className="conversation generation-workspace" aria-labelledby="generation-heading">
+          <div className="editor-message error-card" role="alert">
+            <p>{loadError}</p>
+            <button type="button" onClick={() => void load(null)}>
+              Retry generation review
+            </button>
+          </div>
+        </main>
+        <aside className="inspector generation-queue" aria-label="Generation queue" />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <main className="conversation generation-workspace" aria-labelledby="generation-heading">
+        <div className="panel-heading conversation-heading">
+          <div>
+            <p className="eyebrow">Exact contract review</p>
+            <h2 id="generation-heading">{project.title} · Generate</h2>
+          </div>
+          <span className="status-chip">
+            {candidate?.approval?.decision ?? "Awaiting review"}
+          </span>
+        </div>
+        <div className="generation-scroll">
+          {overview === null ? null : (
+            <section className="contract-card" aria-labelledby="contract-heading">
+              <div className="contract-heading">
+                <div>
+                  <p className="eyebrow">Accepted source revisions</p>
+                  <h3 id="contract-heading">Immutable generation contract</h3>
+                </div>
+                <button type="button" className="secondary-button" onClick={onOpenDocuments}>
+                  Review documents
+                </button>
+              </div>
+              <dl className="contract-revisions">
+                <div><dt>Brief</dt><dd>{overview.brief_revision_id}</dd></div>
+                <div><dt>Blueprint</dt><dd>{overview.blueprint_revision_id}</dd></div>
+                <div><dt>Lyrics</dt><dd>{overview.lyrics_revision_id ?? "Instrumental"}</dd></div>
+                <div><dt>Plan</dt><dd>{overview.plan_revision_id}</dd></div>
+              </dl>
+              <p className="checksum-line">
+                Contract <code>{overview.contract_checksum}</code>
+              </p>
+            </section>
+          )}
+
+          {overview?.candidates.length === 0 ? (
+            <section className="notice-card error-card" role="alert">
+              <span>No verified backend supports this accepted language, duration, and vocal mode.</span>
+            </section>
+          ) : (
+            <section aria-labelledby="backend-heading">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">No silent fallback</p>
+                  <h3 id="backend-heading">Choose the exact backend pin</h3>
+                </div>
+              </div>
+              <div className="backend-options">
+                {overview?.candidates.map((item) => (
+                  <button
+                    key={item.backend_id}
+                    type="button"
+                    className={item.backend_id === candidateId ? "backend-card selected" : "backend-card"}
+                    aria-pressed={item.backend_id === candidateId}
+                    onClick={() => setCandidateId(item.backend_id)}
+                  >
+                    <span>{item.backend_id}</span>
+                    <small>{item.release_status.replaceAll("_", " ")}</small>
+                    <p>{item.note}</p>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {candidate !== null ? (
+            <section className="request-review" aria-labelledby="request-heading">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">What will run</p>
+                  <h3 id="request-heading">Request, settings, and seeds</h3>
+                </div>
+              </div>
+              <dl className="request-facts">
+                <div><dt>Operation</dt><dd>{requestText(candidate, "operation")}</dd></div>
+                <div><dt>Language</dt><dd>{requestText(candidate, "language")}</dd></div>
+                <div><dt>Mode</dt><dd>{requestText(candidate, "vocal_mode")}</dd></div>
+                <div><dt>Duration</dt><dd>{requestText(candidate, "duration_seconds")} seconds</dd></div>
+                <div><dt>Backend revision</dt><dd>{candidate.backend_revision}</dd></div>
+                <div><dt>Models</dt><dd>{candidate.model_ids.join(", ")}</dd></div>
+                <div><dt>Licenses</dt><dd>{candidate.license_ids.join(", ")}</dd></div>
+                <div><dt>Request checksum</dt><dd><code>{candidate.request_checksum}</code></dd></div>
+              </dl>
+              <ol className="take-plan">
+                {candidateTakes(candidate).map((take, index) => (
+                  <li key={String(take.take_id ?? index)}>
+                    <span>{String(take.label ?? `Take ${index + 1}`)}</span>
+                    <code>seed {String(take.seed ?? "unavailable")}</code>
+                  </li>
+                ))}
+              </ol>
+              <section className={`approval-panel ${candidate.approval?.decision ?? "unrequested"}`} aria-labelledby="approval-heading">
+                <div>
+                  <p className="eyebrow">Explicit GPU authority</p>
+                  <h4 id="approval-heading">
+                    {candidate.approval === null
+                      ? "Create an exact approval object"
+                      : `Approval ${candidate.approval.decision}`}
+                  </h4>
+                  <p>
+                    Chat text cannot authorize this action. The decision applies only to this checksum, backend revision, source revisions, settings, and seeds.
+                  </p>
+                </div>
+                <div className="button-row">
+                  {candidate.approval === null || candidate.approval.decision === "rejected" ? (
+                    <button type="button" disabled={busy} onClick={proposeApproval}>
+                      {candidate.approval?.decision === "rejected" ? "Request new approval" : "Request approval"}
+                    </button>
+                  ) : null}
+                  {candidate.approval?.decision === "pending" ? (
+                    <>
+                      <button type="button" disabled={busy} onClick={() => decideApproval(true)}>
+                        Approve exact contract
+                      </button>
+                      <button type="button" className="secondary-button" disabled={busy} onClick={() => decideApproval(false)}>
+                        Reject
+                      </button>
+                    </>
+                  ) : null}
+                  {candidate.approval?.decision === "approved" ? (
+                    <button type="button" disabled={busy || approvalJob !== null} onClick={submitGeneration}>
+                      {approvalJob === null ? "Submit generation" : "Generation submitted"}
+                    </button>
+                  ) : null}
+                </div>
+              </section>
+            </section>
+          ) : null}
+        </div>
+      </main>
+
+      <aside className="inspector generation-queue" aria-labelledby="queue-heading">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Durable execution</p>
+            <h2 id="queue-heading">Queue & runner</h2>
+          </div>
+          <span className="status-chip">{runner?.state ?? "Unknown"}</span>
+        </div>
+        <dl className="runner-facts">
+          <div><dt>Strategy</dt><dd>{runner?.strategy ?? "Unavailable"}</dd></div>
+          <div><dt>Worker</dt><dd>{runner?.worker_mode ?? "Unavailable"}</dd></div>
+          <div><dt>Concurrency</dt><dd>{runner?.max_concurrency ?? 1}</dd></div>
+          <div><dt>Session</dt><dd>{runner?.session_name ?? "Not provisioned"}</dd></div>
+        </dl>
+        {jobs.length === 0 ? (
+          <div className="empty-state compact">
+            <p>No generation jobs yet.</p>
+            <span>Approved work will appear here and survive refresh.</span>
+          </div>
+        ) : (
+          <ol className="job-list">
+            {jobs.map((job) => (
+              <li key={job.id}>
+                <button
+                  type="button"
+                  className={job.id === selectedJobId ? "job-button selected" : "job-button"}
+                  aria-current={job.id === selectedJobId ? "true" : undefined}
+                  onClick={() => {
+                    setSelectedJobId(job.id);
+                    void load(job.id);
+                  }}
+                >
+                  <span>{jobStateLabel(job)}</span>
+                  <small>
+                    {job.queue_position === null ? `attempt ${job.attempt_count}` : `queue #${job.queue_position}`}
+                  </small>
+                </button>
+              </li>
+            ))}
+          </ol>
+        )}
+        {selectedJob !== null ? (
+          <section className="job-detail" aria-labelledby="job-detail-heading">
+            <h3 id="job-detail-heading">Selected job</h3>
+            <dl className="job-facts">
+              <div><dt>State</dt><dd>{jobStateLabel(selectedJob)}</dd></div>
+              <div><dt>Attempts</dt><dd>{selectedJob.attempt_count} / {selectedJob.max_attempts}</dd></div>
+              <div><dt>Queue</dt><dd>{selectedJob.queue_position ?? "Not queued"}</dd></div>
+              <div><dt>ID</dt><dd><code>{selectedJob.id}</code></dd></div>
+            </dl>
+            {selectedJob.error !== null ? <p className="job-error" role="alert">{selectedJob.error}</p> : null}
+            <div className="button-row">
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={busy || !activeJobStates.has(selectedJob.state) || selectedJob.cancel_requested}
+                onClick={cancelSelectedJob}
+              >
+                {selectedJob.cancel_requested ? "Cancellation requested" : "Cancel job"}
+              </button>
+              <button
+                type="button"
+                disabled={busy || !retryableJobStates.has(selectedJob.state)}
+                onClick={retrySelectedJob}
+              >
+                Retry once
+              </button>
+            </div>
+            <h4>Durable progress</h4>
+            <ol className="event-timeline" aria-live="polite">
+              {events.map((event) => (
+                <li key={event.sequence}>
+                  <span>{eventSummary(event)}</span>
+                  <small>event {event.sequence} · attempt {event.attempt_number}</small>
+                </li>
+              ))}
+            </ol>
+          </section>
+        ) : null}
+      </aside>
+    </>
+  );
+}
+
 function DocumentStudio({
   project,
   announce,
@@ -1199,7 +1686,13 @@ export default function App() {
     if (selected !== null) {
       updateStudioUrl(selected.id, selectedDocumentFromUrl(), mode);
     }
-    setAnnouncement(mode === "chat" ? "Conversation opened." : "Project documents opened.");
+    setAnnouncement(
+      mode === "chat"
+        ? "Conversation opened."
+        : mode === "documents"
+          ? "Project documents opened."
+          : "Generation review opened.",
+    );
   }
 
   return (
@@ -1234,6 +1727,14 @@ export default function App() {
               onClick={() => changeWorkspaceMode("documents")}
             >
               Documents
+            </button>
+            <button
+              type="button"
+              aria-current={workspaceMode === "generation" ? "page" : undefined}
+              className={workspaceMode === "generation" ? "selected" : ""}
+              onClick={() => changeWorkspaceMode("generation")}
+            >
+              Generate
             </button>
           </nav>
         ) : null}
@@ -1279,8 +1780,15 @@ export default function App() {
               announce={setAnnouncement}
               onOpenDocuments={() => changeWorkspaceMode("documents")}
             />
-          ) : (
+          ) : workspaceMode === "documents" ? (
             <DocumentStudio key={selected.id} project={selected} announce={setAnnouncement} />
+          ) : (
+            <GenerationStudio
+              key={`generation-${selected.id}`}
+              project={selected}
+              announce={setAnnouncement}
+              onOpenDocuments={() => changeWorkspaceMode("documents")}
+            />
           )}
           <PlaybackDock />
         </div>

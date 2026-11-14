@@ -200,10 +200,62 @@ inspection remained unavailable because the browser-access host rejected the
 session; no visual QA claim is made. Exact results and cleanup are recorded in
 `durable-chat-results.json`.
 
+## Fourth checkpoint: exact generation approval and durable execution UX
+
+Generation can no longer enter the queue through the generic job endpoint.
+`music.generate` is rejected there and is accepted only through a project-scoped
+workflow that recompiles the currently accepted brief, blueprint, lyrics, and
+generation-plan revisions on the server. Compatible backend choices come from
+the existing capability registry with exact source revision, model IDs, license
+IDs, operation, language, vocal mode, duration, settings, and take seeds.
+
+The approval action now binds the SHA-256 of the complete compiled generation
+request, not only the accepted revision checksum. Pending or rejected approval,
+another tenant's approval, changed revisions, backend, model pin, prompt,
+lyrics, setting, or seed cannot authorize submission. One approval ID maps to
+one durable idempotency key, so browser retries return the original job instead
+of duplicating GPU work. SQLite now has the same restart-safe, one-way approval
+authority as PostgreSQL; both adapters expose exact lookup and latest-action
+recovery for browser refresh.
+
+The service adds project generation review, exact approval proposal/decision,
+approval-bound submission, JSON job-event replay, and explicit retry contracts.
+Retry is allowed only for failed, cancelled, or dead-lettered generation jobs,
+requires the original exact approval to remain valid, and creates at most one
+new durable job per source job. Queued and running cancellation keeps the
+existing cooperative runner and fencing semantics. Generic legacy or malformed
+music jobs cannot use the retry path to acquire authority.
+
+Generate is now a peer browser workspace beside Conversation and Documents. It
+shows accepted revision IDs and contract checksum; backend source, model and
+license pins; operation, language, vocal mode, duration, and every take seed.
+The explicit approve/reject controls are separate from chat. The queue shows
+runner strategy/state, concurrency one, queue position, attempt count, durable
+event progress, safe failure text, cancellation, and idempotent retry. Refresh
+rebuilds approval, jobs, runner state, and progress from service records and
+stable event cursors; browser session storage is not an execution authority.
+
+The complete Python gate discovers 340 tests: 299 pass and forty-one expected
+infrastructure tests skip without configured services. Strict mypy covers 91
+source files, Ruff format/lint pass, critical scheduler/job-store branch
+coverage remains 87%, distributions build, and the dependency audit reports no
+known vulnerability. A disposable PostgreSQL 17 service passed all 39 real
+adapter tests; together with the two migration-catalog tests, the PostgreSQL
+contract is 41/41. The container and its data were removed.
+
+A fresh `npm ci` plus strict type checking, eleven component/contract tests,
+automated axe scans, production build, and high-severity audit pass with zero
+known vulnerabilities. The generation test covers exact approval, CSRF,
+submission, failed progress replay, and retry recovery. The Vite page and
+FastAPI health endpoint returned HTTP 200. The browser-access host again rejected
+the interactive preview, so desktop and narrow visual QA remain unclaimed. No
+GPU/provider action or spending occurred. Exact results and cleanup are recorded
+in `generation-workflow-results.json`.
+
 ## Current blockers and limits
 
-- Exact generation-contract approval/progress, queue/retry UX, and playable take
-  comparison are not implemented yet.
+- Playable take lists, manifest summaries, audio comparison, and the final
+  browser chat-to-audio demo are not implemented yet.
 - The CLI-created service intentionally has no planner secret/configuration
   surface yet. Production composition must inject the bounded chat executor;
   otherwise the durable UI reports `planner_unavailable` without mutation.

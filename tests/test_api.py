@@ -16,11 +16,29 @@ import httpx
 
 from agent_music.agent_harness import AgentEvent, EventKind, Message, ToolContext
 from agent_music.api import create_app
+from agent_music.approval_repository import SqliteApprovalRepository
 from agent_music.artifact_service import ArtifactDownload
 from agent_music.authentication import Principal, StaticBearerAuthenticator
 from agent_music.chat_repository import SqliteChatRepository
 from agent_music.config import HarnessSettings
-from agent_music.domain import ArtifactId, DocumentType, ProjectId, RevisionId, UserId
+from agent_music.creative import (
+    BackendCapabilities,
+    BriefRequest,
+    LyricsRights,
+    build_brief,
+    compile_generation_plan,
+    create_lyrics,
+    plan_blueprint,
+)
+from agent_music.domain import (
+    ArtifactId,
+    DocumentId,
+    DocumentType,
+    ProjectId,
+    RevisionId,
+    UserId,
+    to_json_object,
+)
 from agent_music.job_store import SqliteJobStore
 from agent_music.object_store import ObjectIntegrityError
 from agent_music.observability import InMemoryServiceTelemetry
@@ -87,6 +105,7 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
         project_database = root / "projects.db"
         self.project_repository = SqliteProjectRepository(project_database)
         self.chat_repository = SqliteChatRepository(project_database)
+        self.approval_repository = SqliteApprovalRepository(project_database)
         await self.harness.start()
         app = create_app(
             self.settings,
@@ -94,6 +113,7 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             project_repository=self.project_repository,
             chat_repository=self.chat_repository,
             chat_executor=_ApiChatExecutor(),
+            approval_repository=self.approval_repository,
         )
         app.state.harness = self.harness
         self.client = httpx.AsyncClient(
@@ -104,6 +124,7 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.client.aclose()
         await self.harness.close()
+        self.approval_repository.close()
         self.chat_repository.close()
         self.project_repository.close()
         self.temporary.cleanup()
@@ -132,6 +153,250 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             "/v1/gpu/jobs",
             headers=self._headers(user_id),
             json=body,
+        )
+
+    def _create_generation_project(self, *, owner_id: str = "alice") -> ProjectId:
+        owner = UserId(owner_id)
+        project_id = ProjectId(f"prj_generation_{owner_id}")
+        self.project_repository.create_project(
+            owner_id=owner,
+            project_id=project_id,
+            title="Approved generation",
+            created_at=1.0,
+        )
+        brief = build_brief(
+            DocumentId("doc_generation_brief"),
+            BriefRequest(
+                concept="A bright acoustic beginning",
+                audience="general",
+                language="en",
+                genres=("acoustic pop",),
+                moods=("hopeful",),
+                tempo_bpm=96,
+                duration_seconds=30.0,
+                vocal="solo",
+                user_lyrics="We begin again",
+                lyrics_rights=LyricsRights.USER_ORIGINAL,
+            ),
+        )
+        brief_revision = self.project_repository.commit_revision(
+            owner_id=owner,
+            project_id=project_id,
+            document_type=DocumentType.BRIEF,
+            payload=to_json_object(brief),
+            expected_working_revision_id=None,
+            actor="user",
+            reason="approve brief",
+            revision_id=RevisionId("rev_generation_brief"),
+            created_at=2.0,
+        )
+        blueprint = plan_blueprint(DocumentId("doc_generation_blueprint"), brief)
+        blueprint_revision = self.project_repository.commit_revision(
+            owner_id=owner,
+            project_id=project_id,
+            document_type=DocumentType.BLUEPRINT,
+            payload=to_json_object(blueprint),
+            expected_working_revision_id=None,
+            actor="agent",
+            reason="approve blueprint",
+            revision_id=RevisionId("rev_generation_blueprint"),
+            created_at=3.0,
+        )
+        lyrics = create_lyrics(
+            DocumentId("doc_generation_lyrics"),
+            brief,
+            blueprint,
+            {blueprint.sections[0].id: ("We begin again",)},
+        )
+        lyrics_revision = self.project_repository.commit_revision(
+            owner_id=owner,
+            project_id=project_id,
+            document_type=DocumentType.LYRICS,
+            payload=to_json_object(lyrics),
+            expected_working_revision_id=None,
+            actor="agent",
+            reason="approve lyrics",
+            revision_id=RevisionId("rev_generation_lyrics"),
+            created_at=4.0,
+        )
+        compiled = compile_generation_plan(
+            DocumentId("doc_generation_plan"),
+            brief_revision_id=brief_revision.id,
+            blueprint_revision_id=blueprint_revision.id,
+            lyrics_revision_id=lyrics_revision.id,
+            brief=brief,
+            blueprint=blueprint,
+            operation="text_to_music",
+            take_count=2,
+            base_seed=100,
+            capabilities=BackendCapabilities(
+                frozenset({"text_to_music"}),
+                240.0,
+                frozenset({"en"}),
+            ),
+        )
+        plan_revision = self.project_repository.commit_revision(
+            owner_id=owner,
+            project_id=project_id,
+            document_type=DocumentType.GENERATION_PLAN,
+            payload=to_json_object(compiled.plan),
+            expected_working_revision_id=None,
+            actor="agent",
+            reason="approve generation plan",
+            revision_id=RevisionId("rev_generation_plan"),
+            created_at=5.0,
+        )
+        for document_type, revision_id in (
+            (DocumentType.BRIEF, brief_revision.id),
+            (DocumentType.BLUEPRINT, blueprint_revision.id),
+            (DocumentType.LYRICS, lyrics_revision.id),
+            (DocumentType.GENERATION_PLAN, plan_revision.id),
+        ):
+            self.project_repository.accept_revision(
+                owner_id=owner,
+                project_id=project_id,
+                document_type=document_type,
+                revision_id=revision_id,
+                expected_working_revision_id=revision_id,
+            )
+        return project_id
+
+    async def test_generation_requires_exact_approval_and_replays_job_progress(self) -> None:
+        project_id = self._create_generation_project()
+        headers = self._headers("alice")
+
+        bypass = await self.client.post(
+            "/v1/gpu/jobs",
+            headers=headers,
+            json={"kind": "music.generate", "payload": {}},
+        )
+        self.assertEqual(403, bypass.status_code, bypass.text)
+        self.assertEqual("generation_approval_required", bypass.json()["error"]["code"])
+        legacy = self.harness.store.enqueue(
+            user_id="alice",
+            kind="music.generate",
+            payload={},
+        )
+        self.harness.store.request_cancel_for_user(user_id="alice", job_id=legacy.id)
+        legacy_retry = await self.client.post(
+            f"/v1/gpu/jobs/{legacy.id}/retry",
+            headers=headers,
+        )
+        self.assertEqual(409, legacy_retry.status_code, legacy_retry.text)
+        self.assertEqual(
+            "generation_approval_required",
+            legacy_retry.json()["error"]["code"],
+        )
+
+        hidden = await self.client.get(
+            f"/v1/projects/{project_id}/generation",
+            headers=self._headers("bob"),
+        )
+        self.assertEqual(404, hidden.status_code, hidden.text)
+
+        overview = await self.client.get(
+            f"/v1/projects/{project_id}/generation",
+            headers=headers,
+        )
+        self.assertEqual(200, overview.status_code, overview.text)
+        candidate = overview.json()["candidates"][0]
+        self.assertEqual("heartmula_3b", candidate["backend_id"])
+        self.assertEqual("text2music", candidate["request"]["operation"])
+        self.assertEqual([100, 8019], [take["seed"] for take in candidate["request"]["takes"]])
+        exact = {
+            "backend_id": candidate["backend_id"],
+            "request_checksum": candidate["request_checksum"],
+        }
+
+        first = await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals",
+            headers=headers,
+            json=exact,
+        )
+        self.assertEqual(201, first.status_code, first.text)
+        first_id = first.json()["approval_id"]
+        rejected = await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals/{first_id}/decision",
+            headers=headers,
+            json={**exact, "approved": False},
+        )
+        self.assertEqual("rejected", rejected.json()["decision"])
+        denied = await self.client.post(
+            f"/v1/projects/{project_id}/generation/jobs",
+            headers=headers,
+            json={**exact, "approval_id": first_id},
+        )
+        self.assertEqual(409, denied.status_code, denied.text)
+        self.assertEqual("generation_approval_required", denied.json()["error"]["code"])
+
+        second = await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals",
+            headers=headers,
+            json=exact,
+        )
+        second_id = second.json()["approval_id"]
+        approved = await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals/{second_id}/decision",
+            headers=headers,
+            json={**exact, "approved": True},
+        )
+        self.assertEqual("approved", approved.json()["decision"])
+
+        stale = await self.client.post(
+            f"/v1/projects/{project_id}/generation/jobs",
+            headers=headers,
+            json={
+                "backend_id": candidate["backend_id"],
+                "request_checksum": "b" * 64,
+                "approval_id": second_id,
+            },
+        )
+        self.assertEqual(409, stale.status_code, stale.text)
+        self.assertEqual("generation_contract_stale", stale.json()["error"]["code"])
+
+        submitted = await self.client.post(
+            f"/v1/projects/{project_id}/generation/jobs",
+            headers=headers,
+            json={**exact, "approval_id": second_id},
+        )
+        self.assertEqual(202, submitted.status_code, submitted.text)
+        duplicate = await self.client.post(
+            f"/v1/projects/{project_id}/generation/jobs",
+            headers=headers,
+            json={**exact, "approval_id": second_id},
+        )
+        self.assertEqual(submitted.json()["id"], duplicate.json()["id"])
+        job_id = submitted.json()["id"]
+
+        replay = await self.client.get(
+            f"/v1/gpu/jobs/{job_id}/events/replay?after=0&limit=2",
+            headers=headers,
+        )
+        self.assertEqual(200, replay.status_code, replay.text)
+        self.assertEqual(job_id, replay.json()["job"]["id"])
+        self.assertEqual("job.queued", replay.json()["items"][0]["event_type"])
+
+        await self.client.delete(f"/v1/gpu/jobs/{job_id}", headers=headers)
+        for _ in range(100):
+            current = await self.client.get(f"/v1/gpu/jobs/{job_id}", headers=headers)
+            if current.json()["state"] == "cancelled":
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual("cancelled", current.json()["state"])
+
+        retried = await self.client.post(
+            f"/v1/gpu/jobs/{job_id}/retry",
+            headers=headers,
+        )
+        self.assertEqual(202, retried.status_code, retried.text)
+        repeated_retry = await self.client.post(
+            f"/v1/gpu/jobs/{job_id}/retry",
+            headers=headers,
+        )
+        self.assertEqual(retried.json()["id"], repeated_retry.json()["id"])
+        await self.client.delete(
+            f"/v1/gpu/jobs/{retried.json()['id']}",
+            headers=headers,
         )
 
     async def test_cross_tenant_job_access_matches_missing_job(self) -> None:
