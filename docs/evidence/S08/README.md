@@ -139,10 +139,76 @@ browser-control host rejected the interactive preview, so desktop and narrow
 visual QA remain unclaimed. Exact results and cleanup are recorded in
 `revision-editor-results.json`.
 
+## Third checkpoint: durable agent conversation and card replay
+
+The project conversation is now a durable tenant-scoped service rather than a
+browser transcript. SQLite and PostgreSQL share one framework-independent
+repository contract for immutable user/assistant turns, ordered typed events,
+and a single project conversation. User messages commit before planner work and
+carry a client message ID: an exact retry replays the original turn, while reuse
+with different content conflicts without executing again.
+
+Each active response owns a bounded lease token. A stale worker cannot append or
+finish after its lease expires, and the next tenant-scoped read records exactly
+one recovery event before releasing the conversation. Concurrent new turns
+conflict, cancellation is scoped to the exact active turn, and cross-tenant
+conversation, turn, event, cursor, and cancellation access returns the same
+not-found shape as missing state. Event payloads and user/assistant content are
+bounded before persistence; service logs and metric labels still contain no
+creative content or object identifiers.
+
+The FastAPI boundary exposes project conversation state, idempotent message
+submission, cursor replay, and exact-turn cancellation under the existing
+authentication, CSRF, raw-body, rate-limit, trace, no-store, and security-header
+contracts. Agent execution is injected through the existing bounded
+`AgentHarness` shape. A deployment without an injected planner records a typed
+`planner_unavailable` warning and safe text instead of inventing a mutation.
+Chat records narrative and replay state only: revisions, approvals, jobs, and
+artifacts remain their existing durable authorities.
+
+PostgreSQL migration `0010_create_chat_replay_store.sql` is ordered,
+checksummed, and rejects turn/event updates or deletion. Service backup/restore
+coverage now seeds and verifies chat history and tenant isolation; that combined
+PostgreSQL/S3 integration remains an infrastructure-gated test and did not run
+in this local checkpoint because no S3-compatible endpoint was configured.
+
+Conversation is now the browser's default project view, with Documents
+preserved as an explicit peer view. The browser replays all historical events
+from sequence zero after refresh, then requests only events after its latest
+server cursor while a response is active. Cards cover user/assistant text, tool
+proposals, revision diffs, approvals, results, warnings, errors, and recovery.
+Approval cards explicitly state that chat text cannot grant approval, and diff
+cards lead back to authoritative revision review. The composer is bounded,
+CSRF-protected, keyboard-operable, cancellation-aware, and never stores
+credentials.
+
+The complete Python gate discovers 338 tests: 297 pass and forty-one expected
+infrastructure tests skip without configured services. Strict mypy covers 90
+source files, Ruff format/lint pass, critical scheduler/job-store branch
+coverage remains 87%, package builds pass, and the dependency audit reports no
+known vulnerability. A disposable PostgreSQL 17 service passed all 41
+PostgreSQL repository/migration contracts, including three new chat parity,
+fencing, idempotency, recovery, and isolation tests, then was removed with its
+tmpfs data.
+
+A fresh locked web install passes ten component/contract tests and the
+production build. The chat test renders every card family, proves injection
+markup stays text, verifies cursor continuation and CSRF propagation, and runs
+the automated axe scan. npm reports zero known vulnerabilities. The Vite page
+and FastAPI health endpoint returned HTTP 200. Interactive desktop/narrow-view
+inspection remained unavailable because the browser-access host rejected the
+session; no visual QA claim is made. Exact results and cleanup are recorded in
+`durable-chat-results.json`.
+
 ## Current blockers and limits
 
-- Browser chat, durable chat cards, generation approval/progress, and playable
-  take comparison are not implemented yet.
+- Exact generation-contract approval/progress, queue/retry UX, and playable take
+  comparison are not implemented yet.
+- The CLI-created service intentionally has no planner secret/configuration
+  surface yet. Production composition must inject the bounded chat executor;
+  otherwise the durable UI reports `planner_unavailable` without mutation.
+- The updated chat-inclusive PostgreSQL/S3 fresh-restore integration was not run
+  locally because no S3-compatible endpoint was configured.
 - Production identity issuance is deployment-owned; S08 must provide and test
   a concrete injected session adapter without implementing a password database.
 - Interactive desktop and narrow-viewport inspection remains pending because

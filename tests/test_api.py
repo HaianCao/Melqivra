@@ -8,15 +8,17 @@ import logging
 import tempfile
 import unittest
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import httpx
 
+from agent_music.agent_harness import AgentEvent, EventKind, Message, ToolContext
 from agent_music.api import create_app
 from agent_music.artifact_service import ArtifactDownload
 from agent_music.authentication import Principal, StaticBearerAuthenticator
+from agent_music.chat_repository import SqliteChatRepository
 from agent_music.config import HarnessSettings
 from agent_music.domain import ArtifactId, DocumentType, ProjectId, RevisionId, UserId
 from agent_music.job_store import SqliteJobStore
@@ -31,6 +33,38 @@ from agent_music.scheduler import GpuHarness
 def _sse_values(body: str, field: str) -> list[str]:
     prefix = f"{field}: "
     return [line.removeprefix(prefix) for line in body.splitlines() if line.startswith(prefix)]
+
+
+class _ApiChatExecutor:
+    def run_stream(
+        self,
+        context: ToolContext,
+        messages: Sequence[Message],
+        *,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> Iterator[AgentEvent]:
+        del context, messages
+        if is_cancelled is not None and is_cancelled():
+            return
+        yield AgentEvent(
+            EventKind.PROPOSAL,
+            {"tool_name": "brief.edit", "tool_call_id": "call_api"},
+        )
+        yield AgentEvent(
+            EventKind.DIFF,
+            {"revision_id": "rev_api_candidate", "document_type": "brief"},
+        )
+        yield AgentEvent(
+            EventKind.APPROVAL,
+            {"approval_id": "apv_api", "action": "revision.accept"},
+        )
+        yield AgentEvent(EventKind.RESULT, {"items": []})
+        yield AgentEvent(EventKind.WARNING, {"message": "Review the proposed diff."})
+        yield AgentEvent(EventKind.ERROR, {"message": "Optional lookup failed safely."})
+        yield AgentEvent(
+            EventKind.TEXT,
+            {"text": "The revision-backed proposal is ready.", "finish_reason": "stop"},
+        )
 
 
 class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
@@ -50,12 +84,16 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             api_max_page_size=2,
         )
         self.harness = GpuHarness(self.settings)
-        self.project_repository = SqliteProjectRepository(root / "projects.db")
+        project_database = root / "projects.db"
+        self.project_repository = SqliteProjectRepository(project_database)
+        self.chat_repository = SqliteChatRepository(project_database)
         await self.harness.start()
         app = create_app(
             self.settings,
             self.harness,
             project_repository=self.project_repository,
+            chat_repository=self.chat_repository,
+            chat_executor=_ApiChatExecutor(),
         )
         app.state.harness = self.harness
         self.client = httpx.AsyncClient(
@@ -66,6 +104,7 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.client.aclose()
         await self.harness.close()
+        self.chat_repository.close()
         self.project_repository.close()
         self.temporary.cleanup()
 
@@ -274,6 +313,109 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 json={"title": "Allowed"},
             )
             self.assertEqual(201, accepted.status_code, accepted.text)
+
+    async def test_durable_chat_cards_replay_idempotently_and_isolate_tenants(self) -> None:
+        project = self.project_repository.create_project(
+            owner_id=UserId("alice"),
+            title="Durable chat",
+            project_id=ProjectId("prj_api_chat"),
+            created_at=1.0,
+        )
+        headers = self._headers("alice")
+        submitted = await self.client.post(
+            f"/v1/projects/{project.id}/chat/messages",
+            headers=headers,
+            json={
+                "content": "Prepare a safe brief revision.",
+                "client_message_id": "msg_api_chat",
+            },
+        )
+        self.assertEqual(202, submitted.status_code, submitted.text)
+        turn_id = str(submitted.json()["turn_id"])
+        self.assertFalse(submitted.json()["replayed"])
+
+        replayed_events: list[dict[str, object]] = []
+        conversation: dict[str, object] = {}
+        for _ in range(40):
+            replayed_events = []
+            cursor = "0"
+            while True:
+                replay = await self.client.get(
+                    f"/v1/projects/{project.id}/chat/events?after={cursor}&limit=2",
+                    headers=headers,
+                )
+                self.assertEqual(200, replay.status_code, replay.text)
+                replayed_events.extend(replay.json()["items"])
+                conversation = replay.json()["conversation"]
+                next_cursor = replay.json()["next_cursor"]
+                if next_cursor is None:
+                    break
+                cursor = str(next_cursor)
+            if conversation["active_turn_id"] is None:
+                break
+            await asyncio.sleep(0.01)
+
+        self.assertIsNone(conversation["active_turn_id"])
+        self.assertEqual(
+            [
+                "user_message",
+                "proposal",
+                "diff",
+                "approval",
+                "result",
+                "warning",
+                "error",
+                "text",
+            ],
+            [event["event_type"] for event in replayed_events],
+        )
+        self.assertEqual(
+            list(range(1, 9)),
+            [event["sequence"] for event in replayed_events],
+        )
+        duplicate = await self.client.post(
+            f"/v1/projects/{project.id}/chat/messages",
+            headers=headers,
+            json={
+                "content": "Prepare a safe brief revision.",
+                "client_message_id": "msg_api_chat",
+            },
+        )
+        self.assertEqual(202, duplicate.status_code, duplicate.text)
+        self.assertTrue(duplicate.json()["replayed"])
+        self.assertEqual(turn_id, duplicate.json()["turn_id"])
+        conflict = await self.client.post(
+            f"/v1/projects/{project.id}/chat/messages",
+            headers=headers,
+            json={
+                "content": "Different content",
+                "client_message_id": "msg_api_chat",
+            },
+        )
+        self.assertEqual(409, conflict.status_code, conflict.text)
+        self.assertEqual("chat_idempotency_conflict", conflict.json()["error"]["code"])
+
+        foreign = await self.client.get(
+            f"/v1/projects/{project.id}/chat/events?after=0",
+            headers=self._headers("bob"),
+        )
+        self.assertEqual(404, foreign.status_code, foreign.text)
+        self.assertEqual("project_not_found", foreign.json()["error"]["code"])
+
+        invalid_cursor = await self.client.get(
+            f"/v1/projects/{project.id}/chat/events?after=private",
+            headers=headers,
+        )
+        self.assertEqual(400, invalid_cursor.status_code, invalid_cursor.text)
+        self.assertEqual("invalid_chat_cursor", invalid_cursor.json()["error"]["code"])
+
+        blank = await self.client.post(
+            f"/v1/projects/{project.id}/chat/messages",
+            headers=headers,
+            json={"content": "   ", "client_message_id": "msg_blank"},
+        )
+        self.assertEqual(422, blank.status_code, blank.text)
+        self.assertEqual("invalid_chat_message", blank.json()["error"]["code"])
 
     async def test_revision_editor_contract_preserves_history_locks_and_drafts(self) -> None:
         project = self.project_repository.create_project(

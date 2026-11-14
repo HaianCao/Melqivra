@@ -21,6 +21,7 @@ class ServiceObservabilityTests(unittest.TestCase):
             "/v1/gpu/jobs/job_private/events": "gpu_job_events",
             "/v1/artifacts/art_private": "artifact_item",
             "/v1/projects/import": "project_import",
+            "/v1/projects/prj_private/chat/events": "project_chat",
             "/v1/projects/prj_private/documents/lyrics": "project_documents",
             "/v1/projects/prj_private/documents/lyrics/revisions/rev_private": (
                 "project_documents"

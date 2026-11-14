@@ -1,6 +1,7 @@
 import {
   ChangeEvent,
   FormEvent,
+  KeyboardEvent,
   useEffect,
   useId,
   useRef,
@@ -11,6 +12,8 @@ import { ApiError, studioApi } from "./api";
 import { diffJson } from "./diff";
 import { defaultDocumentPayload, DocumentPayloadEditor } from "./documentEditors";
 import type {
+  ChatConversation,
+  ChatEvent,
   DocumentState,
   DocumentType,
   JsonObject,
@@ -21,6 +24,7 @@ import type {
 
 type LoadState = "loading" | "ready" | "error";
 type DocumentLoadState = "loading" | "ready" | "error";
+type WorkspaceMode = "chat" | "documents";
 
 const documentTypes: DocumentType[] = ["brief", "blueprint", "lyrics", "generation_plan"];
 const documentNames: Record<DocumentType, string> = {
@@ -52,10 +56,21 @@ function selectedDocumentFromUrl(): DocumentType {
   return isDocumentType(value) ? value : "brief";
 }
 
-function updateStudioUrl(projectId: string, documentType: DocumentType): void {
+function selectedViewFromUrl(): WorkspaceMode {
+  return new URLSearchParams(window.location.search).get("view") === "documents"
+    ? "documents"
+    : "chat";
+}
+
+function updateStudioUrl(
+  projectId: string,
+  documentType: DocumentType,
+  view: WorkspaceMode = selectedViewFromUrl(),
+): void {
   const url = new URL(window.location.href);
   url.searchParams.set("project", projectId);
   url.searchParams.set("document", documentType);
+  url.searchParams.set("view", view);
   window.history.replaceState({}, "", url);
 }
 
@@ -347,6 +362,342 @@ function RevisionInspector({
         </p>
       </section>
     </aside>
+  );
+}
+
+function chatValue(event: ChatEvent, key: string, fallback = "Unavailable"): string {
+  const value = event.payload[key];
+  return typeof value === "string" || typeof value === "number"
+    ? String(value)
+    : fallback;
+}
+
+function ChatEventCard({
+  event,
+  onOpenDocuments,
+}: {
+  event: ChatEvent;
+  onOpenDocuments: () => void;
+}) {
+  if (event.event_type === "user_message" || event.event_type === "text") {
+    const speaker = event.event_type === "user_message" ? "You" : "Melqivra";
+    return (
+      <article className={`chat-message ${event.event_type}`} aria-label={`${speaker} message`}>
+        <div className="chat-message-meta">
+          <strong>{speaker}</strong>
+          <span>#{event.sequence}</span>
+        </div>
+        <p>{chatValue(event, "text", "No text was returned.")}</p>
+      </article>
+    );
+  }
+
+  const titles: Record<Exclude<ChatEvent["event_type"], "user_message" | "text">, string> = {
+    proposal: "Tool call proposed",
+    diff: "Revision-backed diff",
+    approval: "Approval required",
+    result: "Tool result",
+    warning: "Review warning",
+    error: "Agent error",
+    recovery: "Response recovery",
+  };
+  const title = titles[event.event_type];
+  return (
+    <article className={`chat-card ${event.event_type}`} aria-labelledby={`event-${event.sequence}`}>
+      <div className="chat-card-heading">
+        <div>
+          <span className="card-kind">{event.event_type}</span>
+          <h3 id={`event-${event.sequence}`}>{title}</h3>
+        </div>
+        <span className="event-sequence">#{event.sequence}</span>
+      </div>
+      {event.event_type === "proposal" ? (
+        <dl className="card-details">
+          <div>
+            <dt>Tool</dt>
+            <dd>{chatValue(event, "tool_name")}</dd>
+          </div>
+          <div>
+            <dt>Call</dt>
+            <dd>{chatValue(event, "tool_call_id")}</dd>
+          </div>
+        </dl>
+      ) : null}
+      {event.event_type === "diff" ? (
+        <>
+          <p>
+            A tool created or referenced revision <code>{chatValue(event, "revision_id")}</code>.
+            Review the authoritative document history before accepting it.
+          </p>
+          <button type="button" className="secondary-button" onClick={onOpenDocuments}>
+            Open revision editor
+          </button>
+        </>
+      ) : null}
+      {event.event_type === "approval" ? (
+        <>
+          <p>{chatValue(event, "error", "A consequential action needs explicit review.")}</p>
+          <dl className="card-details">
+            <div>
+              <dt>Approval</dt>
+              <dd>{chatValue(event, "approval_id", "Pending server object")}</dd>
+            </div>
+            <div>
+              <dt>Action</dt>
+              <dd>{chatValue(event, "action", chatValue(event, "tool_name"))}</dd>
+            </div>
+          </dl>
+          <p className="field-note">
+            Chat text cannot grant approval. Only the exact server approval contract can do that.
+          </p>
+        </>
+      ) : null}
+      {event.event_type === "result" ? (
+        <pre className="event-payload">{JSON.stringify(event.payload, null, 2)}</pre>
+      ) : null}
+      {event.event_type === "warning" ||
+      event.event_type === "error" ||
+      event.event_type === "recovery" ? (
+        <p>{chatValue(event, "message", chatValue(event, "error"))}</p>
+      ) : null}
+    </article>
+  );
+}
+
+function ChatStudio({
+  project,
+  announce,
+  onOpenDocuments,
+}: {
+  project: Project;
+  announce: (message: string) => void;
+  onOpenDocuments: () => void;
+}) {
+  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [conversation, setConversation] = useState<ChatConversation | null>(null);
+  const [events, setEvents] = useState<ChatEvent[]>([]);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const cursor = useRef(0);
+  const polling = useRef(false);
+  const endMarker = useRef<HTMLDivElement | null>(null);
+
+  async function replay(after: number, replace = false): Promise<void> {
+    if (polling.current) return;
+    polling.current = true;
+    try {
+      let nextAfter = after;
+      const received: ChatEvent[] = [];
+      let latestConversation: ChatConversation | null = null;
+      while (true) {
+        const page = await studioApi.chatEvents(project.id, String(nextAfter), 50);
+        received.push(...page.items);
+        latestConversation = page.conversation;
+        const last = page.items.at(-1);
+        if (last !== undefined) nextAfter = last.sequence;
+        if (page.next_cursor === null) break;
+        nextAfter = Number(page.next_cursor);
+      }
+      cursor.current = nextAfter;
+      setConversation(latestConversation);
+      setEvents((current) => {
+        const source = replace ? received : [...current, ...received];
+        return [...new Map(source.map((event) => [event.sequence, event])).values()].sort(
+          (left, right) => left.sequence - right.sequence,
+        );
+      });
+      setLoadError(null);
+    } catch (error) {
+      const message = readableError(error);
+      setLoadError(message);
+      announce(message);
+      throw error;
+    } finally {
+      polling.current = false;
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    setLoadState("loading");
+    cursor.current = 0;
+    replay(0, true)
+      .then(() => {
+        if (active) setLoadState("ready");
+      })
+      .catch(() => {
+        if (active) setLoadState("error");
+      });
+    return () => {
+      active = false;
+    };
+  }, [project.id]);
+
+  useEffect(() => {
+    if (conversation?.active_turn_id === null || conversation === null) return;
+    const timer = window.setInterval(() => {
+      void replay(cursor.current).catch(() => undefined);
+    }, 700);
+    return () => window.clearInterval(timer);
+  }, [conversation?.active_turn_id, project.id]);
+
+  useEffect(() => {
+    if (typeof endMarker.current?.scrollIntoView === "function") {
+      endMarker.current.scrollIntoView({ block: "end" });
+    }
+  }, [events.length]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const content = draft.trim();
+    if (content.length === 0 || conversation?.active_turn_id !== null) return;
+    setSending(true);
+    try {
+      const random =
+        typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID().replaceAll("-", "")
+          : `${Date.now()}_${Math.random().toString(16).slice(2)}`;
+      const accepted = await studioApi.sendChatMessage(project.id, content, `msg_${random}`);
+      setConversation(accepted.conversation);
+      setDraft("");
+      announce(accepted.replayed ? "Message replayed safely." : "Message accepted durably.");
+      await replay(cursor.current);
+    } catch (error) {
+      announce(readableError(error));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function cancel() {
+    const turnId = conversation?.active_turn_id;
+    if (turnId === null || turnId === undefined) return;
+    try {
+      setConversation(await studioApi.cancelChatTurn(project.id, turnId));
+      announce("Cancellation requested for the active response.");
+    } catch (error) {
+      announce(readableError(error));
+    }
+  }
+
+  function composerShortcut(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
+  }
+
+  const active = conversation?.active_turn_id !== null && conversation !== null;
+  return (
+    <>
+      <main className="conversation chat-workspace" aria-labelledby="chat-heading">
+        <div className="panel-heading conversation-heading">
+          <div>
+            <p className="eyebrow">Durable agent conversation</p>
+            <h2 id="chat-heading">{project.title}</h2>
+          </div>
+          <span className={active ? "status-chip active" : "status-chip"}>
+            {active ? "Agent working" : "Replay current"}
+          </span>
+        </div>
+        <div className="chat-scroll" aria-busy={active}>
+          {loadState === "loading" ? (
+            <div className="editor-message">Loading durable conversation history…</div>
+          ) : loadState === "error" ? (
+            <div className="editor-message error-card" role="alert">
+              <p>{loadError}</p>
+              <button type="button" onClick={() => void replay(0, true)}>
+                Retry replay
+              </button>
+            </div>
+          ) : events.length === 0 ? (
+            <div className="conversation-canvas chat-empty">
+              <div className="welcome-mark" aria-hidden="true">
+                M
+              </div>
+              <p className="welcome-kicker">Start with the song, not the settings</p>
+              <h3>What do you want to make?</h3>
+              <p>
+                Describe an idea, paste lyrics you have rights to use, or ask for a revision.
+                Every consequential change still lands in immutable project history.
+              </p>
+            </div>
+          ) : (
+            <div className="chat-events">
+              {events.map((event) => (
+                <ChatEventCard
+                  key={`${event.conversation_id}-${event.sequence}`}
+                  event={event}
+                  onOpenDocuments={onOpenDocuments}
+                />
+              ))}
+              <div ref={endMarker} />
+            </div>
+          )}
+        </div>
+        <form className="chat-composer" onSubmit={submit}>
+          <label htmlFor={`composer-${project.id}`}>Message the studio agent</label>
+          <textarea
+            id={`composer-${project.id}`}
+            value={draft}
+            maxLength={8000}
+            rows={3}
+            placeholder="Write a wistful Vietnamese duet with a brighter final chorus…"
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={composerShortcut}
+          />
+          <div className="composer-footer">
+            <span>{draft.length.toLocaleString()} / 8,000 · Ctrl/⌘ + Enter to send</span>
+            <div className="button-row">
+              {active ? (
+                <button type="button" className="secondary-button" onClick={() => void cancel()}>
+                  Stop response
+                </button>
+              ) : null}
+              <button
+                type="submit"
+                disabled={sending || active || draft.trim().length === 0}
+              >
+                {sending ? "Sending…" : "Send message"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </main>
+      <aside className="inspector chat-authority" aria-labelledby="chat-authority-heading">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Authority boundary</p>
+            <h2 id="chat-authority-heading">Project state, not chat state</h2>
+          </div>
+        </div>
+        <section className="guardrail">
+          <h3>Conversation is durable context.</h3>
+          <p>
+            Briefs, blueprints, lyrics, plans, approvals, jobs, and takes remain typed server
+            objects. A sentence in chat cannot accept a revision or authorize GPU work.
+          </p>
+        </section>
+        <dl className="authority-stats">
+          <div>
+            <dt>Replay cursor</dt>
+            <dd>{conversation?.last_event_sequence ?? 0}</dd>
+          </div>
+          <div>
+            <dt>Conversation</dt>
+            <dd>{conversation?.id.slice(0, 16) ?? "Opening…"}</dd>
+          </div>
+          <div>
+            <dt>Active turn</dt>
+            <dd>{conversation?.active_turn_id?.slice(0, 16) ?? "None"}</dd>
+          </div>
+        </dl>
+        <button type="button" onClick={onOpenDocuments}>
+          Review project documents
+        </button>
+      </aside>
+    </>
   );
 }
 
@@ -770,6 +1121,7 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [selected, setSelected] = useState<Project | null>(null);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(selectedViewFromUrl);
   const [announcement, setAnnouncement] = useState("Loading studio…");
   const selectionSequence = useRef(0);
 
@@ -780,7 +1132,7 @@ export default function App() {
       const detail = await studioApi.project(project.id);
       if (selectionSequence.current !== sequence) return;
       setSelected(detail.project);
-      updateStudioUrl(detail.project.id, selectedDocumentFromUrl());
+      updateStudioUrl(detail.project.id, selectedDocumentFromUrl(), workspaceMode);
       setAnnouncement(`${detail.project.title} selected.`);
     } catch (error) {
       if (selectionSequence.current !== sequence) return;
@@ -834,12 +1186,20 @@ export default function App() {
       const detail = await studioApi.importProject(archive);
       setProjects((current) => [...current, detail.project]);
       setSelected(detail.project);
-      updateStudioUrl(detail.project.id, "brief");
+      updateStudioUrl(detail.project.id, "brief", workspaceMode);
       setAnnouncement(`${detail.project.title} imported atomically.`);
     } catch (error) {
       setAnnouncement(readableError(error));
       throw error;
     }
+  }
+
+  function changeWorkspaceMode(mode: WorkspaceMode) {
+    setWorkspaceMode(mode);
+    if (selected !== null) {
+      updateStudioUrl(selected.id, selectedDocumentFromUrl(), mode);
+    }
+    setAnnouncement(mode === "chat" ? "Conversation opened." : "Project documents opened.");
   }
 
   return (
@@ -857,6 +1217,26 @@ export default function App() {
             <span>Agentic music studio</span>
           </div>
         </div>
+        {selected !== null ? (
+          <nav className="studio-mode-switch" aria-label="Studio views">
+            <button
+              type="button"
+              aria-current={workspaceMode === "chat" ? "page" : undefined}
+              className={workspaceMode === "chat" ? "selected" : ""}
+              onClick={() => changeWorkspaceMode("chat")}
+            >
+              Conversation
+            </button>
+            <button
+              type="button"
+              aria-current={workspaceMode === "documents" ? "page" : undefined}
+              className={workspaceMode === "documents" ? "selected" : ""}
+              onClick={() => changeWorkspaceMode("documents")}
+            >
+              Documents
+            </button>
+          </nav>
+        ) : null}
         <div className="session-summary">
           <span className="service-light" aria-hidden="true" />
           <div>
@@ -892,6 +1272,13 @@ export default function App() {
           />
           {selected === null ? (
             <EmptyStudio />
+          ) : workspaceMode === "chat" ? (
+            <ChatStudio
+              key={`chat-${selected.id}`}
+              project={selected}
+              announce={setAnnouncement}
+              onOpenDocuments={() => changeWorkspaceMode("documents")}
+            />
           ) : (
             <DocumentStudio key={selected.id} project={selected} announce={setAnnouncement} />
           )}

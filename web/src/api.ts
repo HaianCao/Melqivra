@@ -1,5 +1,8 @@
 import type {
   ApiErrorEnvelope,
+  ChatConversation,
+  ChatEventPage,
+  ChatSubmission,
   DocumentState,
   DocumentType,
   JsonObject,
@@ -171,5 +174,38 @@ export const studioApi = {
         reason: `restore revision ${revisionId}`,
       }),
     });
+  },
+  chat(projectId: string): Promise<ChatConversation> {
+    return request<ChatConversation>(
+      `/v1/projects/${encodeURIComponent(projectId)}/chat`,
+    );
+  },
+  chatEvents(projectId: string, after = "0", limit = 50): Promise<ChatEventPage> {
+    const query = new URLSearchParams({ after, limit: String(limit) });
+    return request<ChatEventPage>(
+      `/v1/projects/${encodeURIComponent(projectId)}/chat/events?${query.toString()}`,
+    );
+  },
+  sendChatMessage(
+    projectId: string,
+    content: string,
+    clientMessageId: string,
+  ): Promise<ChatSubmission> {
+    return request<ChatSubmission>(
+      `/v1/projects/${encodeURIComponent(projectId)}/chat/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          content,
+          client_message_id: clientMessageId,
+        }),
+      },
+    );
+  },
+  cancelChatTurn(projectId: string, turnId: string): Promise<ChatConversation> {
+    return request<ChatConversation>(
+      `/v1/projects/${encodeURIComponent(projectId)}/chat/turns/${encodeURIComponent(turnId)}`,
+      { method: "DELETE" },
+    );
   },
 };
