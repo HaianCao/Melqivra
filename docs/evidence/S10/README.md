@@ -233,3 +233,32 @@ rename/delete, and pinned chat scrolling. No GPU, provider, or paid activity
 occurred.
 
 Updated machine-readable evidence: `browser-acceptance-results.json`.
+
+## Focused conversation layout
+
+The Conversation workspace now treats chat as the primary surface. At wide
+viewports the project workspace remains on the left, the Take Library moves from
+the bottom edge to a right-side drawer, and both panels collapse to compact
+rails. Collapsing both panels measurably increases the conversation width while
+the chat history remains the only scrolling conversation surface. At 390 px the
+panels start collapsed and expand one at a time so the viewport remains pinned.
+
+Rename and delete no longer occupy permanent space beside every project. Each
+project card exposes one accessible three-dot action trigger; rename and delete
+appear only after activation, while the existing exact rename and confirmed
+soft-delete contracts remain unchanged. Panel toggles restore keyboard focus
+after their expanded content is replaced.
+
+The complete gate remains green: 395 Python tests are discovered (349 pass and
+46 expected infrastructure tests skip), strict mypy covers 115 source files,
+critical scheduler/job-store coverage is 87%, wheel/sdist and dependency audits
+pass, and the fresh-install web gate passes 15 component/accessibility tests,
+typecheck, production build, and high-severity audit. Chrome 157 passes the S10
+flow at 1440 x 1000 and 390 x 844 with 29 axe rules, zero violations, zero
+browser errors, and no horizontal overflow. No GPU, provider, or paid activity
+occurred. The self-contained Chrome harness uses an explicit 1000-request
+test-only ceiling so its full create/chat/generate/iterate/evaluate/reload path
+does not test the unrelated default development quota; product defaults and
+rate-limit contract tests are unchanged.
+
+Updated machine-readable evidence: `browser-acceptance-results.json`.

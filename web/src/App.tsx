@@ -144,6 +144,8 @@ function payloadEqual(left: JsonObject | null, right: JsonObject | null): boolea
 function ProjectNavigation({
   projects,
   selectedId,
+  expanded,
+  onToggle,
   onSelect,
   onCreate,
   onImport,
@@ -152,6 +154,8 @@ function ProjectNavigation({
 }: {
   projects: Project[];
   selectedId: string | null;
+  expanded: boolean;
+  onToggle: () => void;
   onSelect: (project: Project) => void;
   onCreate: (title: string) => Promise<void>;
   onImport: (archive: File) => Promise<void>;
@@ -168,6 +172,21 @@ function ProjectNavigation({
   const [renaming, setRenaming] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [actionMenuId, setActionMenuId] = useState<string | null>(null);
+  const toggleButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreToggleFocus = useRef(false);
+
+  useEffect(() => {
+    if (!restoreToggleFocus.current) return;
+    restoreToggleFocus.current = false;
+    toggleButtonRef.current?.focus();
+  }, [expanded]);
+
+  function togglePanel() {
+    restoreToggleFocus.current = true;
+    if (expanded) setActionMenuId(null);
+    onToggle();
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -200,6 +219,7 @@ function ProjectNavigation({
   }
 
   function beginRename(project: Project) {
+    setActionMenuId(null);
     setConfirmDeleteId(null);
     setEditingId(project.id);
     setRenameTitle(project.title);
@@ -234,6 +254,27 @@ function ProjectNavigation({
     }
   }
 
+  if (!expanded) {
+    return (
+      <aside className="project-navigation collapsed" aria-label="Project workspace">
+        <button
+          ref={toggleButtonRef}
+          type="button"
+          className="panel-rail-toggle"
+          aria-label="Open project workspace"
+          aria-expanded="false"
+          onClick={togglePanel}
+        >
+          <span className="panel-toggle-icon" aria-hidden="true">&rsaquo;</span>
+          <span className="panel-rail-label">Projects</span>
+          <span className="count" aria-label={`${projects.length} projects`}>
+            {projects.length}
+          </span>
+        </button>
+      </aside>
+    );
+  }
+
   return (
     <aside className="project-navigation" aria-labelledby="projects-heading">
       <div className="panel-heading">
@@ -241,9 +282,21 @@ function ProjectNavigation({
           <p className="eyebrow">Workspace</p>
           <h2 id="projects-heading">Projects</h2>
         </div>
-        <span className="count" aria-label={`${projects.length} projects`}>
-          {projects.length}
-        </span>
+        <div className="panel-heading-actions">
+          <span className="count" aria-label={`${projects.length} projects`}>
+            {projects.length}
+          </span>
+          <button
+            ref={toggleButtonRef}
+            type="button"
+            className="panel-toggle"
+            aria-label="Collapse project workspace"
+            aria-expanded="true"
+            onClick={togglePanel}
+          >
+            <span aria-hidden="true">&lsaquo;</span>
+          </button>
+        </div>
       </div>
 
       <form className="new-project" onSubmit={submit}>
@@ -296,7 +349,10 @@ function ProjectNavigation({
                     }
                     type="button"
                     aria-current={project.id === selectedId ? "page" : undefined}
-                    onClick={() => onSelect(project)}
+                    onClick={() => {
+                      setActionMenuId(null);
+                      onSelect(project);
+                    }}
                   >
                     <span>{project.title}</span>
                     <small>
@@ -306,29 +362,55 @@ function ProjectNavigation({
                       )}
                     </small>
                   </button>
-                  <div className="project-actions" aria-label={`${project.title} actions`}>
-                    <button
-                      type="button"
-                      className="quiet-button"
-                      aria-label={`Rename ${project.title}`}
-                      disabled={renaming || deleting}
-                      onClick={() => beginRename(project)}
-                    >
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      className="danger-button"
-                      aria-label={`Delete ${project.title}`}
-                      disabled={renaming || deleting}
-                      onClick={() => {
-                        setEditingId(null);
-                        setConfirmDeleteId(project.id);
+                  <button
+                    type="button"
+                    className="project-menu-trigger"
+                    aria-label={`Project actions for ${project.title}`}
+                    aria-expanded={actionMenuId === project.id}
+                    aria-controls={`project-actions-${project.id}`}
+                    disabled={renaming || deleting}
+                    onClick={() =>
+                      setActionMenuId((current) =>
+                        current === project.id ? null : project.id,
+                      )
+                    }
+                  >
+                    <span aria-hidden="true">&#8942;</span>
+                  </button>
+                  {actionMenuId === project.id ? (
+                    <div
+                      className="project-actions"
+                      id={`project-actions-${project.id}`}
+                      role="group"
+                      aria-label={`${project.title} actions`}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") setActionMenuId(null);
                       }}
                     >
-                      Delete
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        className="quiet-button"
+                        aria-label={`Rename ${project.title}`}
+                        disabled={renaming || deleting}
+                        onClick={() => beginRename(project)}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        className="danger-button"
+                        aria-label={`Delete ${project.title}`}
+                        disabled={renaming || deleting}
+                        onClick={() => {
+                          setActionMenuId(null);
+                          setEditingId(null);
+                          setConfirmDeleteId(project.id);
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
                 {editing ? (
                   <form
@@ -2249,15 +2331,32 @@ function AudioTake({
 function PlaybackDock({
   project,
   announce,
+  expanded,
+  onToggle,
 }: {
   project: Project | null;
   announce: (message: string) => void;
+  expanded: boolean;
+  onToggle: () => void;
 }) {
   const [takes, setTakes] = useState<ProjectTake[]>([]);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [error, setError] = useState<string | null>(null);
   const [slotA, setSlotA] = useState<string | null>(null);
   const [slotB, setSlotB] = useState<string | null>(null);
+  const toggleButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreToggleFocus = useRef(false);
+
+  useEffect(() => {
+    if (!restoreToggleFocus.current) return;
+    restoreToggleFocus.current = false;
+    toggleButtonRef.current?.focus();
+  }, [expanded]);
+
+  function togglePanel() {
+    restoreToggleFocus.current = true;
+    onToggle();
+  }
 
   async function load() {
     if (project === null) return;
@@ -2304,6 +2403,27 @@ function PlaybackDock({
     ? 1
     : Math.min(1, 10 ** ((targetRms - secondRms) / 20));
 
+  if (!expanded) {
+    return (
+      <section className="playback-dock collapsed" aria-label="Take library">
+        <button
+          ref={toggleButtonRef}
+          type="button"
+          className="panel-rail-toggle"
+          aria-label="Open take library"
+          aria-expanded="false"
+          onClick={togglePanel}
+        >
+          <span className="panel-toggle-icon" aria-hidden="true">&lsaquo;</span>
+          <span className="panel-rail-label">Takes</span>
+          <span className="count" aria-label={`${takes.length} audio takes`}>
+            {takes.length}
+          </span>
+        </button>
+      </section>
+    );
+  }
+
   return (
     <section className="playback-dock" aria-labelledby="takes-heading">
       <div className="take-library-heading">
@@ -2313,9 +2433,26 @@ function PlaybackDock({
             {takes.length === 0 ? "No audio takes yet" : `${takes.length} playable takes`}
           </h2>
         </div>
-        <button type="button" className="secondary-button" onClick={() => void load()} disabled={project === null}>
-          Refresh takes
-        </button>
+        <div className="panel-heading-actions">
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => void load()}
+            disabled={project === null}
+          >
+            Refresh takes
+          </button>
+          <button
+            ref={toggleButtonRef}
+            type="button"
+            className="panel-toggle"
+            aria-label="Collapse take library"
+            aria-expanded="true"
+            onClick={togglePanel}
+          >
+            <span aria-hidden="true">&rsaquo;</span>
+          </button>
+        </div>
       </div>
       {loadState === "loading" ? <p>Loading durable takes…</p> : null}
       {error !== null ? <p className="inline-error" role="alert">{error}</p> : null}
@@ -2354,8 +2491,27 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selected, setSelected] = useState<Project | null>(null);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(selectedViewFromUrl);
+  const [projectWorkspaceOpen, setProjectWorkspaceOpen] = useState(true);
+  const [takeLibraryOpen, setTakeLibraryOpen] = useState(true);
+  const [narrowViewport, setNarrowViewport] = useState(false);
   const [announcement, setAnnouncement] = useState("Loading studio…");
   const selectionSequence = useRef(0);
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(max-width: 680px)");
+    const update = (matches: boolean) => setNarrowViewport(matches);
+    update(query.matches);
+    const onChange = (event: MediaQueryListEvent) => update(event.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!narrowViewport || workspaceMode !== "chat") return;
+    setProjectWorkspaceOpen(false);
+    setTakeLibraryOpen(false);
+  }, [narrowViewport, workspaceMode]);
 
   async function selectProject(project: Project) {
     const sequence = selectionSequence.current + 1;
@@ -2480,6 +2636,22 @@ export default function App() {
     );
   }
 
+  function toggleProjectWorkspace() {
+    setProjectWorkspaceOpen((current) => {
+      const next = !current;
+      if (next && narrowViewport) setTakeLibraryOpen(false);
+      return next;
+    });
+  }
+
+  function toggleTakeLibrary() {
+    setTakeLibraryOpen((current) => {
+      const next = !current;
+      if (next && narrowViewport) setProjectWorkspaceOpen(false);
+      return next;
+    });
+  }
+
   return (
     <div
       className={
@@ -2569,12 +2741,21 @@ export default function App() {
         </main>
       ) : (
         <div
-          className={workspaceMode === "chat" ? "workspace workspace-chat" : "workspace"}
+          className={[
+            "workspace",
+            workspaceMode === "chat" ? "workspace-chat" : "",
+            projectWorkspaceOpen ? "projects-open" : "projects-collapsed",
+            takeLibraryOpen ? "takes-open" : "takes-collapsed",
+          ]
+            .filter(Boolean)
+            .join(" ")}
           id="studio-workspace"
         >
           <ProjectNavigation
             projects={projects}
             selectedId={selected?.id ?? null}
+            expanded={projectWorkspaceOpen}
+            onToggle={toggleProjectWorkspace}
             onSelect={(project) => void selectProject(project)}
             onCreate={createProject}
             onImport={importProject}
@@ -2613,7 +2794,12 @@ export default function App() {
               announce={setAnnouncement}
             />
           )}
-          <PlaybackDock project={selected} announce={setAnnouncement} />
+          <PlaybackDock
+            project={selected}
+            announce={setAnnouncement}
+            expanded={takeLibraryOpen}
+            onToggle={toggleTakeLibrary}
+          />
         </div>
       )}
     </div>

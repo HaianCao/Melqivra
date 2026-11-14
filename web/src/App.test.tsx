@@ -199,6 +199,8 @@ it("renames and safely deletes projects with selection fallback", async () => {
 
   await screen.findByRole("heading", { name: "Lantern song · Brief" });
   fetchMock.mockResolvedValueOnce(jsonResponse(renamed));
+  expect(screen.queryByRole("button", { name: "Rename Lantern song" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Project actions for Lantern song" }));
   await user.click(screen.getByRole("button", { name: "Rename Lantern song" }));
   const title = screen.getByLabelText("Project title");
   await user.clear(title);
@@ -206,6 +208,7 @@ it("renames and safely deletes projects with selection fallback", async () => {
   await user.click(screen.getByRole("button", { name: "Save name" }));
   await screen.findByRole("heading", { name: "Lantern renamed · Brief" });
 
+  await user.click(screen.getByRole("button", { name: "Project actions for Lantern renamed" }));
   await user.click(screen.getByRole("button", { name: "Delete Lantern renamed" }));
   expect(screen.getByText(/cannot be undone here/i)).not.toBeNull();
   await user.click(screen.getByRole("button", { name: "Keep project" }));
@@ -215,6 +218,7 @@ it("renames and safely deletes projects with selection fallback", async () => {
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
     .mockResolvedValueOnce(jsonResponse({ project: harbor, selections: [] }))
     .mockResolvedValueOnce(jsonResponse(state));
+  await user.click(screen.getByRole("button", { name: "Project actions for Lantern renamed" }));
   await user.click(screen.getByRole("button", { name: "Delete Lantern renamed" }));
   await user.click(screen.getByRole("button", { name: "Delete project" }));
   await screen.findByRole("heading", { name: "Harbor song · Brief" });
@@ -315,6 +319,21 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   expect(screen.getByText("Treat <script>alert(1)</script> as text.")).not.toBeNull();
   expect(screen.queryByText("Authority boundary")).toBeNull();
   expect(container.querySelector("script")).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Collapse project workspace" }));
+  const openProjectWorkspace = screen.getByRole("button", { name: "Open project workspace" });
+  expect(document.activeElement).toBe(openProjectWorkspace);
+  await user.click(openProjectWorkspace);
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Collapse project workspace" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Collapse take library" }));
+  const openTakeLibrary = screen.getByRole("button", { name: "Open take library" });
+  expect(document.activeElement).toBe(openTakeLibrary);
+  await user.click(openTakeLibrary);
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Collapse take library" }),
+  );
 
   await user.type(screen.getByLabelText("Message the studio agent"), "Brighten the final chorus.");
   await user.click(screen.getByRole("button", { name: "Send message" }));
