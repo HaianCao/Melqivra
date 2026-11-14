@@ -169,6 +169,46 @@ class AudioEditRequest:
             raise AudioIterationError("Only reference editing may bind a reference take")
 
 
+@dataclass(frozen=True, slots=True)
+class EditedAudioResult:
+    """Checksummed runner output for one focused edit before durable import."""
+
+    backend_id: str
+    backend_revision: str
+    request_checksum: str
+    take_id: str
+    relative_path: str
+    media_type: str
+    size_bytes: int
+    sha256: str
+    duration_seconds: float
+    sample_rate_hz: int
+    channels: int
+    source_sha256_after: str
+    validation: JsonObject
+
+    def validate(self) -> None:
+        validate_identifier(self.backend_id)
+        validate_identifier(self.take_id)
+        if not self.backend_revision.strip():
+            raise AudioIterationError("Edited result backend revision is required")
+        if not _SHA256.fullmatch(self.request_checksum):
+            raise AudioIterationError("Edited result request checksum is invalid")
+        path = self.relative_path.replace("\\", "/")
+        if not path or path.startswith("/") or ".." in path.split("/"):
+            raise AudioIterationError("Edited result path must remain relative")
+        if not self.media_type.startswith("audio/"):
+            raise AudioIterationError("Edited result must be audio")
+        if self.size_bytes <= 0 or not _SHA256.fullmatch(self.sha256):
+            raise AudioIterationError("Edited result integrity metadata is invalid")
+        if self.duration_seconds <= 0 or self.sample_rate_hz <= 0 or self.channels <= 0:
+            raise AudioIterationError("Edited result audio metadata is invalid")
+        if not _SHA256.fullmatch(self.source_sha256_after):
+            raise AudioIterationError("Post-edit source checksum is invalid")
+        if self.validation.get("passed") is not True:
+            raise AudioIterationError("Edited result failed audio validation")
+
+
 def plan_audio_edit(
     requested_operation: AudioEditOperation,
     *,
@@ -281,6 +321,49 @@ def audio_edit_approval_action(request_checksum: str) -> str:
     if not _SHA256.fullmatch(request_checksum):
         raise AudioIterationError("Iteration request checksum must be SHA-256")
     return f"music.iterate:{request_checksum}"
+
+
+def edit_result_to_json(result: EditedAudioResult) -> JsonObject:
+    """Serialize one validated focused-edit result."""
+
+    result.validate()
+    return {
+        "backend_id": result.backend_id,
+        "backend_revision": result.backend_revision,
+        "request_checksum": result.request_checksum,
+        "take_id": result.take_id,
+        "relative_path": result.relative_path,
+        "media_type": result.media_type,
+        "size_bytes": result.size_bytes,
+        "sha256": result.sha256,
+        "duration_seconds": result.duration_seconds,
+        "sample_rate_hz": result.sample_rate_hz,
+        "channels": result.channels,
+        "source_sha256_after": result.source_sha256_after,
+        "validation": result.validation,
+    }
+
+
+def edit_result_from_json(payload: JsonObject) -> EditedAudioResult:
+    """Decode and validate one untrusted focused-edit runner result."""
+
+    result = EditedAudioResult(
+        backend_id=_string(payload, "backend_id"),
+        backend_revision=_string(payload, "backend_revision"),
+        request_checksum=_string(payload, "request_checksum"),
+        take_id=_string(payload, "take_id"),
+        relative_path=_string(payload, "relative_path"),
+        media_type=_string(payload, "media_type"),
+        size_bytes=_integer(payload, "size_bytes"),
+        sha256=_string(payload, "sha256"),
+        duration_seconds=_number(payload, "duration_seconds"),
+        sample_rate_hz=_integer(payload, "sample_rate_hz"),
+        channels=_integer(payload, "channels"),
+        source_sha256_after=_string(payload, "source_sha256_after"),
+        validation=_object(payload, "validation"),
+    )
+    result.validate()
+    return result
 
 
 def _snapshot_to_json(snapshot: SourceTakeSnapshot) -> JsonObject:

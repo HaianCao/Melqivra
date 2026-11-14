@@ -14,6 +14,7 @@ from agent_music.agent_harness import (
     ToolRegistry,
 )
 from agent_music.agent_tools import ProjectToolService
+from agent_music.audio_iteration_tools import AudioIterationToolService
 from agent_music.config import HarnessSettings
 from agent_music.creative_tools import CreativeToolService
 from agent_music.project_repository import ProjectRepository
@@ -78,6 +79,7 @@ def build_configured_chat_executor(
         registry = ToolRegistry(executions)
         ProjectToolService(repository).register(registry)
         CreativeToolService(repository).register(registry)
+        AudioIterationToolService(repository).register(registry)
         planner = OpenAICompatibleClient(
             base_url=settings.planner_base_url,
             api_key=settings.planner_api_key,

@@ -8,6 +8,8 @@ from typing import Any, Protocol, cast
 
 from agent_music.artifact_service import ArtifactPublisher, ArtifactReader
 from agent_music.artifact_store import AtomicArtifactStore
+from agent_music.audio_iteration import edit_request_from_json, edit_result_from_json
+from agent_music.audio_iteration_artifacts import import_audio_iteration
 from agent_music.backends.fake_studio import FAKE_STUDIO_DESCRIPTOR
 from agent_music.backends.heartmula import HEARTMULA_DESCRIPTOR
 from agent_music.config import HarnessSettings
@@ -64,6 +66,8 @@ class GenerationResultProcessor:
             descriptor.validate()
 
     def process(self, job: GpuJob, result: dict[str, Any]) -> dict[str, Any]:
+        if job.kind == "music.iterate":
+            return self._process_iteration(job, result)
         if job.kind != "music.generate":
             return result
         request_payload = _object(job.payload, "generation_request")
@@ -94,6 +98,45 @@ class GenerationResultProcessor:
             "kind": job.kind,
             "generation": to_json_object(imported),
             "metrics": batch.metrics,
+            "runner_lifecycle": _json_object(
+                result.get("_lifecycle_metrics", {}),
+                "_lifecycle_metrics",
+            ),
+        }
+
+    def _process_iteration(self, job: GpuJob, result: dict[str, Any]) -> dict[str, Any]:
+        request = edit_request_from_json(_object(job.payload, "iteration_request"))
+        descriptor = self._descriptors.get(request.backend_id)
+        if descriptor is None or descriptor.source_revision != request.backend_revision:
+            raise ValueError("Approved iteration backend descriptor is unavailable")
+        edited = edit_result_from_json(_object(result, "result"))
+        transfer_id = _string(result, "_transfer_id")
+        transfer_root = (self._transfer_root / transfer_id).resolve()
+        if transfer_root.parent != self._transfer_root:
+            raise ValueError("Runner transfer path escaped its configured root")
+        source_input = _object(job.payload, "source_input")
+        source_relative = _string(source_input, "relative_path")
+        source_path = (self._transfer_root / source_relative).resolve()
+        if (
+            not source_path.is_relative_to(self._transfer_root)
+            or source_path == self._transfer_root
+        ):
+            raise ValueError("Iteration source path escaped its configured root")
+        imported = import_audio_iteration(
+            request=request,
+            result=edited,
+            descriptor=descriptor,
+            owner_id=UserId(job.user_id),
+            remote_artifact_root=transfer_root,
+            source_input_path=source_path,
+            artifact_publisher=self._artifact_publisher,
+            environment=_json_object(result.get("_environment"), "_environment"),
+        )
+        return {
+            "status": "succeeded",
+            "job_id": job.id,
+            "kind": job.kind,
+            "iteration": to_json_object(imported),
             "runner_lifecycle": _json_object(
                 result.get("_lifecycle_metrics", {}),
                 "_lifecycle_metrics",

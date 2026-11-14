@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 import asyncio
 import hashlib
 import math
@@ -10,6 +11,16 @@ import wave
 from pathlib import Path
 from typing import Any
 
+from agent_music.audio_iteration import (
+    AudioEditOperation,
+    AudioEditRequest,
+    AudioIterationError,
+    EditedAudioResult,
+    audio_edit_request_checksum,
+    edit_request_from_json,
+    edit_result_to_json,
+)
+from agent_music.audio_validation import validate_pcm16_wav
 from agent_music.backends.fake_studio import FAKE_STUDIO_DESCRIPTOR
 from agent_music.generation import (
     GeneratedTake,
@@ -84,6 +95,10 @@ class FakeRunner(GpuRunner):
                 result = await asyncio.to_thread(self._generate_music, job)
                 self.completed_job_ids.append(job.id)
                 return result
+            if job.kind == "music.iterate":
+                result = await asyncio.to_thread(self._iterate_music, job)
+                self.completed_job_ids.append(job.id)
+                return result
             self.completed_job_ids.append(job.id)
             return {
                 "runner": "fake",
@@ -153,6 +168,128 @@ class FakeRunner(GpuRunner):
                 "synthetic": True,
             },
         }
+
+    def _iterate_music(self, job: GpuJob) -> dict[str, Any]:
+        payload = job.payload.get("iteration_request")
+        source_input = job.payload.get("source_input")
+        if not isinstance(payload, dict) or not isinstance(source_input, dict):
+            raise AudioIterationError("Fake iteration request is unavailable")
+        request = edit_request_from_json(payload)
+        if request.backend_id != FAKE_STUDIO_DESCRIPTOR.backend_id:
+            raise AudioIterationError("Fake runner received another backend")
+        if request.backend_revision != FAKE_STUDIO_DESCRIPTOR.source_revision:
+            raise AudioIterationError("Fake runner received another backend revision")
+        if request.executed_operation.value not in FAKE_STUDIO_DESCRIPTOR.operations:
+            raise AudioIterationError("Fake backend does not support the local edit")
+        source = self._resolve_input(source_input)
+        source_content = source.read_bytes()
+        source_digest = hashlib.sha256(source_content).hexdigest()
+        if source_digest != request.source.audio_sha256:
+            raise AudioIterationError("Staged source audio checksum changed")
+
+        transfer_id = f"fake_{job.id}"
+        output_root = (self._transfer_root / transfer_id).resolve()
+        if output_root.parent != self._transfer_root:
+            raise ValueError("Fake transfer path escaped its configured root")
+        output_root.mkdir(parents=True, exist_ok=True)
+        output = output_root / "derived.wav"
+        self._write_iteration(output, source=source, request=request)
+        content = output.read_bytes()
+        expected_duration = (
+            request.selection.end_seconds
+            if request.executed_operation is AudioEditOperation.EXTEND
+            else request.source.duration_seconds
+        )
+        validation = validate_pcm16_wav(
+            output,
+            expected_duration_seconds=expected_duration,
+        )
+        duration_value = validation.get("duration_seconds")
+        rate_value = validation.get("sample_rate_hz")
+        channels_value = validation.get("channels")
+        if (
+            isinstance(duration_value, bool)
+            or not isinstance(duration_value, int | float)
+            or isinstance(rate_value, bool)
+            or not isinstance(rate_value, int)
+            or isinstance(channels_value, bool)
+            or not isinstance(channels_value, int)
+        ):
+            raise AudioIterationError("Fake edited audio metadata is invalid")
+        result = EditedAudioResult(
+            backend_id=request.backend_id,
+            backend_revision=request.backend_revision,
+            request_checksum=audio_edit_request_checksum(request),
+            take_id="take_derived",
+            relative_path=output.name,
+            media_type=FAKE_STUDIO_DESCRIPTOR.output_media_type,
+            size_bytes=len(content),
+            sha256=hashlib.sha256(content).hexdigest(),
+            duration_seconds=float(duration_value),
+            sample_rate_hz=rate_value,
+            channels=channels_value,
+            source_sha256_after=hashlib.sha256(source.read_bytes()).hexdigest(),
+            validation=validation,
+        )
+        return {
+            "status": "succeeded",
+            "result": edit_result_to_json(result),
+            "_transfer_id": transfer_id,
+            "_environment": {
+                "provider": "fake",
+                "device": "cpu",
+                "synthetic": True,
+                "focused_edit": True,
+            },
+        }
+
+    def _resolve_input(self, payload: dict[str, Any]) -> Path:
+        relative = payload.get("relative_path")
+        checksum = payload.get("sha256")
+        if not isinstance(relative, str) or not isinstance(checksum, str):
+            raise AudioIterationError("Staged input metadata is invalid")
+        path = (self._transfer_root / relative).resolve()
+        if not path.is_relative_to(self._transfer_root) or path == self._transfer_root:
+            raise AudioIterationError("Staged input escaped the transfer root")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != checksum:
+            raise AudioIterationError("Staged input failed integrity verification")
+        return path
+
+    @staticmethod
+    def _write_iteration(
+        output: Path,
+        *,
+        source: Path,
+        request: AudioEditRequest,
+    ) -> None:
+        with wave.open(str(source), "rb") as source_wav:
+            params = source_wav.getparams()
+            if params.sampwidth != 2 or params.comptype != "NONE":
+                raise AudioIterationError("Fake local editing requires PCM16 WAV")
+            source_frames = source_wav.readframes(source_wav.getnframes())
+        samples = array.array("h")
+        samples.frombytes(source_frames)
+        start_frame = round(request.selection.start_seconds * params.framerate)
+        end_frame = round(request.selection.end_seconds * params.framerate)
+        start_sample = start_frame * params.nchannels
+        end_sample = end_frame * params.nchannels
+        frequency = 260 + request.seed % 180
+
+        if request.executed_operation is AudioEditOperation.EXTEND:
+            append_frames = end_frame - start_frame
+            for frame in range(append_frames):
+                phase = 2 * math.pi * frequency * frame / params.framerate
+                sample = round(6_000 * math.sin(phase))
+                samples.extend([sample] * params.nchannels)
+        else:
+            for sample_index in range(start_sample, end_sample):
+                frame = (sample_index - start_sample) // params.nchannels
+                channel = sample_index % params.nchannels
+                phase = 2 * math.pi * (frequency + channel * 11) * frame / params.framerate
+                samples[sample_index] = round(6_000 * math.sin(phase))
+        with wave.open(str(output), "wb") as output_wav:
+            output_wav.setparams(params)
+            output_wav.writeframes(samples.tobytes())
 
     @staticmethod
     def _write_tone(
