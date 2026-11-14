@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,6 +16,81 @@ const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(scriptDirectory, "..");
 const repositoryRoot = path.resolve(webRoot, "..");
 const axePath = require.resolve("axe-core/axe.min.js");
+
+function requestedStage() {
+  const argument = process.argv.find((item) => item.startsWith("--stage="));
+  const stage = argument?.slice("--stage=".length) ?? "s08";
+  if (stage !== "s08" && stage !== "s09") {
+    throw new Error(`Unsupported acceptance stage ${stage}. Expected s08 or s09.`);
+  }
+  return stage;
+}
+
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+async function authorizedFetch(apiUrl, pathName) {
+  const response = await fetch(`${apiUrl}${pathName}`, {
+    headers: { "X-User-Id": "usr_local" },
+  });
+  if (!response.ok) {
+    throw new Error(`${pathName} returned HTTP ${response.status}: ${await response.text()}`);
+  }
+  return response;
+}
+
+async function projectTakes(apiUrl, projectId) {
+  const response = await authorizedFetch(
+    apiUrl,
+    `/v1/projects/${encodeURIComponent(projectId)}/takes?limit=20`,
+  );
+  return (await response.json()).items;
+}
+
+async function waitForProjectTakes(apiUrl, projectId, count, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  let takes = [];
+  while (Date.now() < deadline) {
+    takes = await projectTakes(apiUrl, projectId);
+    if (takes.length >= count) return takes;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Expected at least ${count} project takes, received ${takes.length}.`);
+}
+
+async function artifactBytes(apiUrl, artifactId) {
+  const response = await authorizedFetch(apiUrl, `/v1/artifacts/${encodeURIComponent(artifactId)}`);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+async function inspectExport(apiUrl, projectId, takeId, format) {
+  const response = await authorizedFetch(
+    apiUrl,
+    `/v1/projects/${encodeURIComponent(projectId)}/takes/${encodeURIComponent(takeId)}/export?format=${format}`,
+  );
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const checksum = response.headers.get("X-Export-SHA256");
+  const manifestArtifactId = response.headers.get("X-Provenance-Manifest-ID");
+  assert.match(checksum ?? "", /^[0-9a-f]{64}$/);
+  assert.equal(sha256(bytes), checksum);
+  assert.notEqual(manifestArtifactId, null);
+  assert(bytes.length > 0, `${takeId} ${format} export was empty`);
+  return { bytes, checksum, manifestArtifactId };
+}
+
+async function downloadLineageExport(page, takeId, format) {
+  const item = page.locator(".lineage-list > li").filter({ hasText: takeId });
+  const downloadPromise = page.waitForEvent("download");
+  await item.getByRole("button", { name: format.toUpperCase(), exact: true }).click();
+  const download = await downloadPromise;
+  assert.equal(await download.failure(), null, `${takeId} ${format} browser download failed`);
+  const downloadPath = await download.path();
+  assert.notEqual(downloadPath, null);
+  const bytes = await readFile(downloadPath);
+  assert(bytes.length > 0, `${takeId} ${format} browser download was empty`);
+  return { filename: download.suggestedFilename(), sha256: sha256(bytes), sizeBytes: bytes.length };
+}
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -161,13 +237,14 @@ async function acceptCurrentRevision(page) {
 }
 
 async function main() {
-  const stateRoot = await mkdtemp(path.join(tmpdir(), "melqivra-s08-cli-"));
+  const stage = requestedStage();
+  const stateRoot = await mkdtemp(path.join(tmpdir(), `melqivra-${stage}-cli-`));
   const apiPort = await freePort();
   const webPort = await freePort();
   const apiUrl = `http://127.0.0.1:${apiPort}`;
   const webUrl = `http://127.0.0.1:${webPort}`;
   const api = startProcess(
-    "S08 acceptance API",
+    `${stage.toUpperCase()} acceptance API`,
     pythonExecutable(),
     [
       path.join(repositoryRoot, "scripts", "s08_browser_demo.py"),
@@ -214,9 +291,13 @@ async function main() {
       reducedMotion: "reduce",
     });
     const page = await context.newPage();
+    const postRequests = [];
     page.on("pageerror", (error) => browserErrors.push(error.message));
     page.on("console", (message) => {
       if (message.type() === "error") browserErrors.push(message.text());
+    });
+    page.on("request", (request) => {
+      if (request.method() === "POST") postRequests.push(request.url());
     });
 
     await page.goto(webUrl, { waitUntil: "networkidle" });
@@ -317,15 +398,163 @@ async function main() {
     assert.notEqual(await compareA.inputValue(), await compareB.inputValue());
     assert.equal(await page.getByText("Full provenance manifest", { exact: true }).count(), 2);
 
+    let s09Evidence = null;
+    if (stage === "s09") {
+      const projectId = new URL(page.url()).searchParams.get("project");
+      assert.notEqual(projectId, null);
+      const originalTakes = await waitForProjectTakes(apiUrl, projectId, 2);
+      const sourceTake = originalTakes.find((take) => take.parent_take_id === null);
+      assert.notEqual(sourceTake, undefined);
+      const sourceBefore = await artifactBytes(apiUrl, sourceTake.audio_artifact.id);
+      assert.equal(sha256(sourceBefore), sourceTake.audio_artifact.sha256);
+
+      await page.getByRole("button", { name: "Iterate", exact: true }).click();
+      await page.getByRole("heading", { name: /Iterate$/ }).waitFor();
+      await page.getByLabel("Source take").selectOption(sourceTake.id);
+      await page.getByRole("button", { name: /Chorus/ }).click();
+      await page.getByRole("button", { name: "Review exact edit", exact: true }).click();
+      await page.getByRole("heading", { name: "repaint", exact: true }).waitFor();
+      await page.getByText(/smallest supported repair/i).waitFor();
+      await page.getByRole("button", { name: "Request exact approval", exact: true }).click();
+      await page.getByRole("button", { name: "Approve focused edit", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Approve focused edit", exact: true }).click();
+      await page.getByRole("button", { name: "Submit focused edit", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Submit focused edit", exact: true }).click();
+      const repairJob = page.locator(".iteration-queue .job-detail");
+      try {
+        await repairJob.getByText("succeeded", { exact: true }).waitFor({ timeout: 30_000 });
+      } catch (error) {
+        throw new Error(`Focused repair did not complete. Job detail: ${await repairJob.textContent()}`, {
+          cause: error,
+        });
+      }
+
+      const updatedTakes = await waitForProjectTakes(apiUrl, projectId, 3);
+      const derivedTake = updatedTakes.find((take) => take.parent_take_id === sourceTake.id);
+      assert.notEqual(derivedTake, undefined);
+      assert.equal(derivedTake.root_take_id, sourceTake.root_take_id);
+      assert.equal(derivedTake.lineage_depth, 1);
+      assert.equal(derivedTake.requested_operation, "regenerate_section");
+      assert.equal(derivedTake.executed_operation, "repaint");
+      const sourceAfter = await artifactBytes(apiUrl, sourceTake.audio_artifact.id);
+      assert.deepEqual(sourceAfter, sourceBefore, "source take bytes changed after focused repair");
+
+      await page.getByRole("button", { name: "Refresh lineage", exact: true }).click();
+      await page.getByText(/regenerate_section.*repaint/).waitFor();
+      await page.getByRole("button", { name: "Refresh takes", exact: true }).click();
+      await page.getByRole("heading", { name: "3 playable takes", exact: true }).waitFor();
+      const postCountBeforeAudition = postRequests.length;
+      await page.getByLabel("Compare A").selectOption(sourceTake.id);
+      await page.getByLabel("Compare B").selectOption(derivedTake.id);
+      await page.locator("audio").nth(1).waitFor();
+      const rmsValues = [sourceTake, derivedTake].map((take) => take.manifest.audio.rms_dbfs);
+      assert(rmsValues.every((value) => typeof value === "number"));
+      const targetRms = Math.min(...rmsValues);
+      const expectedVolumes = rmsValues.map((value) => Math.min(1, 10 ** ((targetRms - value) / 20)));
+      const actualVolumes = await page.locator("audio").evaluateAll((items) =>
+        items.map((item) => item.volume),
+      );
+      assert.equal(actualVolumes.length, 2);
+      actualVolumes.forEach((value, index) =>
+        assert(Math.abs(value - expectedVolumes[index]) < 0.000_001),
+      );
+      const focusedPlayback = await page.locator("audio").nth(1).evaluate(async (audio) => {
+        if (audio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+          await new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error("derived audio readiness timed out")), 5_000);
+            audio.addEventListener("canplay", () => {
+              clearTimeout(timeout);
+              resolve();
+            }, { once: true });
+          });
+        }
+        await audio.play();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const state = { currentTime: audio.currentTime, paused: audio.paused };
+        audio.pause();
+        return state;
+      });
+      assert(focusedPlayback.currentTime > 0 || !focusedPlayback.paused);
+
+      const browserDownloads = [];
+      browserDownloads.push(await downloadLineageExport(page, sourceTake.id, "manifest"));
+      for (const format of ["wav", "flac", "mp3", "manifest"]) {
+        browserDownloads.push(await downloadLineageExport(page, derivedTake.id, format));
+      }
+      assert.equal(postRequests.length, postCountBeforeAudition, "audition/export mutated server state");
+      assert.equal(await page.getByRole("button", { name: "LRC", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "VTT", exact: true }).count(), 0);
+      await page.getByText("LRC/VTT stay hidden because alignment confidence is below 0.92.").waitFor();
+
+      const sourceManifest = await inspectExport(apiUrl, projectId, sourceTake.id, "manifest");
+      const derivedManifest = await inspectExport(apiUrl, projectId, derivedTake.id, "manifest");
+      const derivedWav = await inspectExport(apiUrl, projectId, derivedTake.id, "wav");
+      const derivedFlac = await inspectExport(apiUrl, projectId, derivedTake.id, "flac");
+      const derivedMp3 = await inspectExport(apiUrl, projectId, derivedTake.id, "mp3");
+      assert.equal(derivedWav.bytes.subarray(0, 4).toString("ascii"), "RIFF");
+      assert.equal(derivedFlac.bytes.subarray(0, 4).toString("ascii"), "fLaC");
+      assert(
+        derivedMp3.bytes.subarray(0, 3).toString("ascii") === "ID3" || derivedMp3.bytes[0] === 0xff,
+        "MP3 export had no recognized header",
+      );
+      const exportedManifests = [sourceManifest, derivedManifest].map((item) =>
+        JSON.parse(item.bytes.toString("utf8")),
+      );
+      const serializedExports = JSON.stringify(exportedManifests);
+      assert.equal(serializedExports.includes(stateRoot), false, "manifest leaked disposable state path");
+      assert.equal(serializedExports.includes(repositoryRoot), false, "manifest leaked repository path");
+
+      s09Evidence = {
+        source_take_id: sourceTake.id,
+        source_sha256: sourceTake.audio_artifact.sha256,
+        source_bit_identical_after_edit: true,
+        derived_take_id: derivedTake.id,
+        lineage_depth: derivedTake.lineage_depth,
+        requested_operation: derivedTake.requested_operation,
+        executed_operation: derivedTake.executed_operation,
+        loudness_matched_ab: true,
+        audition_mutations: 0,
+        alignment_confidence: 0,
+        alignment_threshold: 0.92,
+        timed_lyrics_exports_hidden: true,
+        browser_downloads: browserDownloads,
+        export_checksums: {
+          source_manifest: sourceManifest.checksum,
+          derived_manifest: derivedManifest.checksum,
+          wav: derivedWav.checksum,
+          flac: derivedFlac.checksum,
+          mp3: derivedMp3.checksum,
+        },
+      };
+    }
+
     const desktopAxePasses = await runAxe(page, "desktop completed workflow");
     await page.reload({ waitUntil: "networkidle" });
-    await page.getByRole("heading", { name: "2 playable takes", exact: true }).waitFor();
+    await page
+      .getByRole("heading", {
+        name: stage === "s09" ? "3 playable takes" : "2 playable takes",
+        exact: true,
+      })
+      .waitFor();
     await page.locator(".job-detail").getByText("succeeded", { exact: true }).waitFor();
     await page.locator("audio").nth(1).waitFor();
     assert.equal(await page.locator("audio").count(), 2);
+    if (stage === "s09") {
+      await page.getByRole("heading", { name: /Iterate$/ }).waitFor();
+      await page.getByText(/regenerate_section.*repaint/).waitFor();
+      await page
+        .locator(".iteration-queue .job-detail")
+        .getByText("succeeded", { exact: true })
+        .waitFor();
+    }
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("heading", { name: "2 playable takes", exact: true }).waitFor();
+    await page
+      .getByRole("heading", {
+        name: stage === "s09" ? "3 playable takes" : "2 playable takes",
+        exact: true,
+      })
+      .waitFor();
     const narrowLayout = await page.evaluate(() => ({
       viewportWidth: window.innerWidth,
       scrollWidth: document.documentElement.scrollWidth,
@@ -353,13 +582,14 @@ async function main() {
     assert.deepEqual(browserErrors, [], "browser console/page errors");
     const result = {
       status: "passed",
+      stage,
       browser: await browser.version(),
       desktop_viewport: { width: 1440, height: 1000 },
       narrow_viewport: { width: 390, height: 844 },
       keyboard_navigation: "passed",
       chat_to_revision_flow: "passed",
       exact_approval_and_generation: "passed",
-      playable_takes: 2,
+      playable_takes: stage === "s09" ? 3 : 2,
       reload_recovery: "passed",
       horizontal_overflow: false,
       axe_desktop_passes: desktopAxePasses,
@@ -367,6 +597,7 @@ async function main() {
       axe_violations: 0,
       browser_errors: 0,
       gpu_or_provider_activity: false,
+      ...(s09Evidence === null ? {} : { audio_iteration: s09Evidence }),
     };
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     await context.close();
