@@ -46,7 +46,10 @@ class FakeRunnerStrategy:
     name = "fake"
 
     def build(self, settings: HarnessSettings) -> GpuRunner:
-        return FakeRunner(job_seconds=settings.fake_job_seconds)
+        return FakeRunner(
+            job_seconds=settings.fake_job_seconds,
+            transfer_root=settings.transfer_root,
+        )
 
 
 class LocalCudaRunnerStrategy:

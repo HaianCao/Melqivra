@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import tempfile
 import unittest
 import zipfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import httpx
 
@@ -18,7 +20,11 @@ from agent_music.agent_harness import AgentEvent, EventKind, Message, ToolContex
 from agent_music.api import create_app
 from agent_music.approval_repository import SqliteApprovalRepository
 from agent_music.artifact_service import ArtifactDownload
-from agent_music.authentication import Principal, StaticBearerAuthenticator
+from agent_music.authentication import (
+    BrowserSession,
+    StaticBearerAuthenticator,
+    StaticCookieSessionAuthenticator,
+)
 from agent_music.chat_repository import SqliteChatRepository
 from agent_music.config import HarnessSettings
 from agent_music.creative import (
@@ -45,6 +51,7 @@ from agent_music.observability import InMemoryServiceTelemetry
 from agent_music.project_archive import export_project_archive
 from agent_music.project_repository import SqliteProjectRepository
 from agent_music.rate_limit import InMemoryRateLimiter
+from agent_music.runners.fake import FakeRunner
 from agent_music.scheduler import GpuHarness
 
 
@@ -261,6 +268,95 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             )
         return project_id
 
+    def _create_fake_generation_project(self, *, owner_id: str = "alice") -> ProjectId:
+        owner = UserId(owner_id)
+        project_id = ProjectId(f"prj_fake_generation_{owner_id}")
+        self.project_repository.create_project(
+            owner_id=owner,
+            project_id=project_id,
+            title="Synthetic browser acceptance",
+            created_at=10.0,
+        )
+        brief = build_brief(
+            DocumentId("doc_fake_brief"),
+            BriefRequest(
+                concept="A short synthetic instrumental acceptance tone",
+                audience="developers",
+                language="und",
+                genres=("test tone",),
+                moods=("neutral",),
+                tempo_bpm=100,
+                duration_seconds=20.0,
+                vocal="instrumental",
+                style_description="simple sine tones",
+            ),
+        )
+        brief_revision = self.project_repository.commit_revision(
+            owner_id=owner,
+            project_id=project_id,
+            document_type=DocumentType.BRIEF,
+            payload=to_json_object(brief),
+            expected_working_revision_id=None,
+            actor="user",
+            reason="accept fake brief",
+            revision_id=RevisionId("rev_fake_brief"),
+            created_at=11.0,
+        )
+        blueprint = plan_blueprint(DocumentId("doc_fake_blueprint"), brief)
+        blueprint_revision = self.project_repository.commit_revision(
+            owner_id=owner,
+            project_id=project_id,
+            document_type=DocumentType.BLUEPRINT,
+            payload=to_json_object(blueprint),
+            expected_working_revision_id=None,
+            actor="agent",
+            reason="accept fake blueprint",
+            revision_id=RevisionId("rev_fake_blueprint"),
+            created_at=12.0,
+        )
+        compiled = compile_generation_plan(
+            DocumentId("doc_fake_plan"),
+            brief_revision_id=brief_revision.id,
+            blueprint_revision_id=blueprint_revision.id,
+            lyrics_revision_id=None,
+            brief=brief,
+            blueprint=blueprint,
+            operation="text_to_music",
+            take_count=2,
+            base_seed=321,
+            capabilities=BackendCapabilities(
+                frozenset({"text_to_music"}),
+                30.0,
+                frozenset({"und"}),
+                supports_vocals=False,
+                supports_instrumental=True,
+            ),
+        )
+        plan_revision = self.project_repository.commit_revision(
+            owner_id=owner,
+            project_id=project_id,
+            document_type=DocumentType.GENERATION_PLAN,
+            payload=to_json_object(compiled.plan),
+            expected_working_revision_id=None,
+            actor="agent",
+            reason="accept fake generation plan",
+            revision_id=RevisionId("rev_fake_plan"),
+            created_at=13.0,
+        )
+        for document_type, revision_id in (
+            (DocumentType.BRIEF, brief_revision.id),
+            (DocumentType.BLUEPRINT, blueprint_revision.id),
+            (DocumentType.GENERATION_PLAN, plan_revision.id),
+        ):
+            self.project_repository.accept_revision(
+                owner_id=owner,
+                project_id=project_id,
+                document_type=document_type,
+                revision_id=revision_id,
+                expected_working_revision_id=revision_id,
+            )
+        return project_id
+
     async def test_generation_requires_exact_approval_and_replays_job_progress(self) -> None:
         project_id = self._create_generation_project()
         headers = self._headers("alice")
@@ -399,6 +495,86 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             headers=headers,
         )
 
+    async def test_fake_generation_publishes_tenant_scoped_playable_takes(self) -> None:
+        cast(FakeRunner, self.harness.runner)._job_seconds = 0.01
+        project_id = self._create_fake_generation_project()
+        headers = self._headers("alice")
+        overview = await self.client.get(
+            f"/v1/projects/{project_id}/generation",
+            headers=headers,
+        )
+        self.assertEqual(200, overview.status_code, overview.text)
+        candidate = next(
+            item for item in overview.json()["candidates"] if item["backend_id"] == "fake_studio"
+        )
+        self.assertEqual("development_only", candidate["release_status"])
+        exact = {
+            "backend_id": candidate["backend_id"],
+            "request_checksum": candidate["request_checksum"],
+        }
+        proposed = await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals",
+            headers=headers,
+            json=exact,
+        )
+        approval_id = proposed.json()["approval_id"]
+        approved = await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals/{approval_id}/decision",
+            headers=headers,
+            json={**exact, "approved": True},
+        )
+        self.assertEqual("approved", approved.json()["decision"])
+        submitted = await self.client.post(
+            f"/v1/projects/{project_id}/generation/jobs",
+            headers=headers,
+            json={**exact, "approval_id": approval_id},
+        )
+        self.assertEqual(202, submitted.status_code, submitted.text)
+        job_id = submitted.json()["id"]
+        for _ in range(300):
+            current = await self.client.get(f"/v1/gpu/jobs/{job_id}", headers=headers)
+            if current.json()["state"] == "succeeded":
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual("succeeded", current.json()["state"], current.text)
+
+        page = await self.client.get(
+            f"/v1/projects/{project_id}/takes?limit=2",
+            headers=headers,
+        )
+        self.assertEqual(200, page.status_code, page.text)
+        self.assertEqual(2, len(page.json()["items"]))
+        for take in page.json()["items"]:
+            self.assertEqual(job_id, take["source_job_id"])
+            self.assertTrue(take["manifest"]["environment"]["synthetic"])
+            audio = await self.client.get(
+                f"/v1/artifacts/{take['audio_artifact']['id']}",
+                headers=headers,
+            )
+            self.assertEqual(200, audio.status_code, audio.text)
+            self.assertEqual("audio/wav", audio.headers["Content-Type"])
+            self.assertEqual(
+                take["audio_artifact"]["sha256"],
+                hashlib.sha256(audio.content).hexdigest(),
+            )
+            hidden_audio = await self.client.get(
+                f"/v1/artifacts/{take['audio_artifact']['id']}",
+                headers=self._headers("bob"),
+            )
+            self.assertEqual(404, hidden_audio.status_code, hidden_audio.text)
+
+        hidden = await self.client.get(
+            f"/v1/projects/{project_id}/takes",
+            headers=self._headers("bob"),
+        )
+        self.assertEqual(404, hidden.status_code, hidden.text)
+        invalid = await self.client.get(
+            f"/v1/projects/{project_id}/takes?cursor=not-a-cursor",
+            headers=headers,
+        )
+        self.assertEqual(400, invalid.status_code, invalid.text)
+        self.assertEqual("invalid_cursor", invalid.json()["error"]["code"])
+
     async def test_cross_tenant_job_access_matches_missing_job(self) -> None:
         created = await self._submit("alice", idempotency_key="alice-one")
         self.assertEqual(202, created.status_code, created.text)
@@ -536,36 +712,52 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("invalid_project", invalid.json()["error"]["code"])
 
     async def test_cookie_session_mutations_require_exact_csrf_token(self) -> None:
-        class CookieAuthenticator:
-            def authenticate(self, headers: Mapping[str, str]) -> Principal:
-                del headers
-                return Principal(
+        injected_settings = replace(self.settings, api_auth_mode="injected")
+        session_token = "opaque-cookie-session-token"
+        csrf_token = "csrf-exact-token-with-safe-length"
+        authenticator = StaticCookieSessionAuthenticator(
+            {
+                session_token: BrowserSession(
                     UserId("usr_cookie"),
                     "session-subject",
-                    "session_cookie",
-                    csrf_required=True,
-                    csrf_token="csrf-exact-token",
+                    csrf_token,
                 )
-
-        injected_settings = replace(self.settings, api_auth_mode="injected")
+            }
+        )
         app = create_app(
             injected_settings,
             self.harness,
-            CookieAuthenticator(),
+            authenticator,
             project_repository=self.project_repository,
         )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://testserver",
+            cookies={"melqivra_session": session_token},
         ) as client:
             session = await client.get("/v1/session")
             self.assertEqual(200, session.status_code, session.text)
-            self.assertEqual("csrf-exact-token", session.json()["csrf_token"])
+            self.assertEqual(csrf_token, session.json()["csrf_token"])
+            self.assertEqual("cookie_session", session.json()["authentication_method"])
+            openapi = (await client.get("/openapi.json")).json()
+            self.assertEqual(
+                {
+                    "type": "apiKey",
+                    "in": "cookie",
+                    "name": "melqivra_session",
+                    "description": "Deployment-issued secure HttpOnly browser session",
+                },
+                openapi["components"]["securitySchemes"]["BrowserSessionCookie"],
+            )
+            self.assertEqual(
+                [{"BrowserSessionCookie": []}],
+                openapi["paths"]["/v1/projects"]["post"]["security"],
+            )
 
             missing = await client.post("/v1/projects", json={"title": "Blocked"})
             wrong = await client.post(
                 "/v1/projects",
-                headers={"X-CSRF-Token": "wrong-token"},
+                headers={"X-CSRF-Token": "wrong-token", "X-User-Id": "usr_cookie"},
                 json={"title": "Blocked"},
             )
             for response in (missing, wrong):
@@ -574,7 +766,7 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
             accepted = await client.post(
                 "/v1/projects",
-                headers={"X-CSRF-Token": "csrf-exact-token"},
+                headers={"X-CSRF-Token": csrf_token, "X-User-Id": "usr_bob"},
                 json={"title": "Allowed"},
             )
             self.assertEqual(201, accepted.status_code, accepted.text)

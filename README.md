@@ -10,14 +10,18 @@ plans, multiple audio takes, focused edits, and provenance-rich exports.
 The project is being built in evidence-gated stages. The current implementation
 includes immutable song-project revisions, a safe provider-neutral agent tool
 boundary, a CPU-only creative workflow, scoped real T4 audio adapters, and a
-durable PostgreSQL/S3 multi-user service. S08 has begun the browser studio with
+durable PostgreSQL/S3 multi-user service. The S08 browser studio now includes
 an authenticated project dashboard, atomic archive import, revision-backed
 brief/blueprint/lyrics editors, locks, history/diff review, accept/restore, and
 refresh-safe draft recovery. It now also includes durable project chat with
 idempotent user turns, replayable event cursors, interruption recovery, and
 typed text/tool/diff/approval/result/warning/error cards. Exact generation
 review, approval-bound submission, durable queue progress, cancellation, and
-retry are now available; take playback and comparison remain incomplete.
+retry are now available. Authorized take playback, A/B comparison, full
+provenance manifests, production cookie-session composition, and optional
+OpenAI-compatible planner composition are also implemented. Final interactive
+desktop/narrow browser evidence remains blocked by the current browser-control
+host rather than by a known product failure.
 
 Repository: <https://github.com/HaianCao/Melqivra>
 
@@ -71,6 +75,14 @@ license does not grant redistribution rights for those assets.
   exact backend/model/license/seed pins, requires approval of the complete
   request checksum, and restores durable queue/progress/cancel/retry state after
   refresh. The generic job endpoint rejects `music.generate`.
+- Tenant-authorized playable take lists with authenticated blob playback, A/B
+  selection, backend/model/license/environment summaries, complete manifests,
+  and checksum display. The filesystem development adapter persists an
+  owner-scoped artifact catalog across restart.
+- A clearly labeled `fake_studio` backend is proposed only when
+  `GPU_RUNNER=fake`; it publishes deterministic CPU-generated WAV files through
+  the same durable result and artifact path without making a model-quality or
+  provider claim.
 
 S05 has now produced two validated 20-second HeartMuLa vocal takes through the
 durable Modal T4 path and persisted them with immutable manifests. HeartMuLa is
@@ -145,9 +157,14 @@ project archives are uploaded as raw bounded request bodies and are fully
 validated before one atomic repository transaction.
 
 The application factory accepts a bounded `ChatExecutor` backed by the existing
-allowlisted agent harness. If a deployment does not inject one, the service
-still persists/replays the message and emits an explicit `planner_unavailable`
-warning instead of inventing a response or mutating project state.
+allowlisted agent harness. `melqivra serve` builds that executor automatically
+when `PLANNER_BASE_URL`, `PLANNER_API_KEY`, and `PLANNER_MODEL` are all set. The
+endpoint must use HTTPS; timeout and retry bounds are configured with
+`PLANNER_TIMEOUT_SECONDS` and `PLANNER_MAX_ATTEMPTS`. The key stays server-side,
+is omitted from settings representations and doctor output, and never reaches
+the browser. If planner configuration is absent, the service still
+persists/replays the message and emits an explicit `planner_unavailable` warning
+instead of inventing a response or mutating project state.
 
 The earlier `agent-music` command remains available as a compatibility alias
 during the pre-release period.
@@ -389,6 +406,7 @@ The scheduler performs:
 | POST | /v1/projects/{id}/generation/approvals | Propose approval for one exact request |
 | POST | /v1/projects/{id}/generation/approvals/{approval_id}/decision | Approve or reject the exact request |
 | POST | /v1/projects/{id}/generation/jobs | Submit the approved request idempotently |
+| GET | /v1/projects/{id}/takes | List playable completed takes and manifests |
 | GET | /v1/artifacts/{id} | Download one authorized, checksum-verified artifact |
 | GET | /v1/gpu/runner | Runner/session/idle deadline |
 | GET | /v1/operations/metrics | Authenticated, content-free process metrics |
@@ -397,8 +415,12 @@ The scheduler performs:
 Every GPU endpoint requires an authenticated principal. `API_AUTH_MODE` defaults
 to `development`, where `X-User-Id` is an explicit local-only identity adapter.
 Production deployments set `API_AUTH_MODE=injected` and pass an `Authenticator`
-to the application factory; the included static bearer adapter is suitable for
-bounded deployments and tests without coupling domain logic to an identity SDK.
+to the application factory. `StaticCookieSessionAuthenticator` is the concrete
+same-origin browser adapter for deployment-issued opaque HttpOnly sessions and
+requires the exact session CSRF token on unsafe methods; session issuance and
+secure cookie flags remain deployment-owned. The included static bearer adapter
+remains suitable for bounded non-browser deployments and tests without coupling
+domain logic to an identity SDK.
 The service returns stable error codes, propagates or creates `X-Request-ID`,
 propagates strict W3C trace correlation, rejects oversized raw bodies before JSON
 parsing, limits request rate, payload size, and active jobs per tenant, and never

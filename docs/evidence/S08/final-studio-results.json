@@ -1,0 +1,36 @@
+{
+  "browser_preview": {
+    "api_health_http_status": 200,
+    "interactive_control_error": "browser access host is unavailable",
+    "interactive_demo_observed": false,
+    "vite_http_status": 200
+  },
+  "cleanup": {
+    "disposable_browser_state_removed": true,
+    "docker_containers_after": 0,
+    "docker_volumes_after": 0,
+    "preview_listeners_after": 0
+  },
+  "gpu_or_provider_activity": false,
+  "python": {
+    "coverage_percent": 87,
+    "mypy_source_files": 95,
+    "passed": 311,
+    "skipped": 41,
+    "tests_discovered": 352
+  },
+  "real_postgresql_minio": {
+    "combined_adapter_coverage_percent": 82,
+    "fresh_restore_includes_chat": true,
+    "passed": 57,
+    "status": "passed"
+  },
+  "status": "blocked_on_interactive_browser_host",
+  "web": {
+    "axe": "passed",
+    "build": "passed",
+    "npm_high_vulnerabilities": 0,
+    "tests_passed": 12,
+    "typecheck": "passed"
+  }
+}

@@ -22,6 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHttpException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agent_music.agent_harness import ToolPolicyError
+from agent_music.agent_runtime_factory import build_configured_chat_executor
 from agent_music.approval_repository import (
     ApprovalDecision,
     ApprovalPolicyError,
@@ -36,6 +37,12 @@ from agent_music.authentication import (
     Authenticator,
     DevelopmentHeaderAuthenticator,
     Principal,
+    StaticCookieSessionAuthenticator,
+)
+from agent_music.backend_routing import (
+    DEFAULT_BACKEND_POLICIES,
+    FAKE_BACKEND_POLICY,
+    BackendPolicy,
 )
 from agent_music.chat_repository import (
     ActiveChatTurnError,
@@ -210,6 +217,35 @@ class GenerationOverviewResponse(BaseModel):
     lyrics_revision_id: str | None
     plan_revision_id: str
     candidates: list[GenerationCandidateResponse]
+
+
+class TakeArtifactResponse(BaseModel):
+    """Public immutable artifact metadata without storage paths."""
+
+    id: str
+    media_type: str
+    size_bytes: int
+    sha256: str
+
+
+class ProjectTakeResponse(BaseModel):
+    """One playable take and its embedded reproducibility manifest."""
+
+    id: str
+    source_job_id: str
+    batch_id: str
+    plan_revision_id: str
+    seed: int | None
+    audio_artifact: TakeArtifactResponse
+    manifest_artifact: TakeArtifactResponse
+    manifest: dict[str, Any]
+
+
+class TakePageResponse(BaseModel):
+    """Bounded take results derived from a tenant-scoped durable job page."""
+
+    items: list[ProjectTakeResponse]
+    next_cursor: str | None
 
 
 class GenerationCandidateRequest(BaseModel):
@@ -765,14 +801,19 @@ def create_app(
     owns_chat_repository = chat_repository is None
     resolved_approval_repository = approval_repository
     owns_approval_repository = approval_repository is None
+    resolved_chat_executor = chat_executor
+    owns_chat_executor = False
     resolved_chat_service = (
-        ChatService(chat_repository, chat_executor) if chat_repository is not None else None
+        ChatService(chat_repository, chat_executor)
+        if chat_repository is not None and chat_executor is not None
+        else None
     )
     chat_tasks: set[asyncio.Task[None]] = set()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         nonlocal resolved_approval_repository
+        nonlocal owns_chat_executor, resolved_chat_executor
         nonlocal resolved_chat_repository, resolved_chat_service, resolved_project_repository
         app.state.harness = resolved_harness
         if resolved_project_repository is None:
@@ -784,7 +825,16 @@ def create_app(
         if resolved_chat_repository is None:
             resolved_chat_repository = build_chat_repository(resolved_settings)
         if resolved_chat_service is None:
-            resolved_chat_service = ChatService(resolved_chat_repository, chat_executor)
+            if resolved_chat_executor is None:
+                resolved_chat_executor = build_configured_chat_executor(
+                    resolved_settings,
+                    resolved_project_repository,
+                )
+                owns_chat_executor = resolved_chat_executor is not None
+            resolved_chat_service = ChatService(
+                resolved_chat_repository,
+                resolved_chat_executor,
+            )
         app.state.chat_service = resolved_chat_service
         if resolved_settings.api_embedded_worker:
             await resolved_harness.start()
@@ -801,21 +851,30 @@ def create_app(
                     )
                 finally:
                     try:
-                        if owns_chat_repository and resolved_chat_repository is not None:
-                            resolved_chat_repository.close()
+                        if owns_chat_executor and resolved_chat_executor is not None:
+                            close_executor = getattr(resolved_chat_executor, "close", None)
+                            if callable(close_executor):
+                                close_executor()
                     finally:
                         try:
-                            if owns_project_repository and resolved_project_repository is not None:
-                                resolved_project_repository.close()
+                            if owns_chat_repository and resolved_chat_repository is not None:
+                                resolved_chat_repository.close()
                         finally:
                             try:
                                 if (
-                                    owns_approval_repository
-                                    and resolved_approval_repository is not None
+                                    owns_project_repository
+                                    and resolved_project_repository is not None
                                 ):
-                                    resolved_approval_repository.close()
+                                    resolved_project_repository.close()
                             finally:
-                                resolved_rate_limiter.close()
+                                try:
+                                    if (
+                                        owns_approval_repository
+                                        and resolved_approval_repository is not None
+                                    ):
+                                        resolved_approval_repository.close()
+                                finally:
+                                    resolved_rate_limiter.close()
 
     app = FastAPI(
         title="Melqivra Service API",
@@ -1074,11 +1133,15 @@ def create_app(
         project_id: ProjectId,
     ) -> tuple[GenerationCandidate, ...]:
         try:
+            policies: tuple[BackendPolicy, ...] = DEFAULT_BACKEND_POLICIES
+            if resolved_settings.runner == "fake":
+                policies = (*policies, FAKE_BACKEND_POLICY)
             return await asyncio.to_thread(
                 build_generation_candidates,
                 repository,
                 owner_id=owner_id,
                 project_id=project_id,
+                policies=policies,
             )
         except KeyError:
             raise ApiError(
@@ -2000,6 +2063,67 @@ def create_app(
         return _serialize_job(get_harness(request), job)
 
     @app.get(
+        "/v1/projects/{project_id}/takes",
+        response_model=TakePageResponse,
+        responses={
+            400: {"model": ErrorResponse},
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
+        },
+    )
+    async def list_project_takes(
+        project_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+        limit: Annotated[int | None, Query(ge=1)] = None,
+        cursor: str | None = None,
+    ) -> TakePageResponse:
+        page_limit = limit or min(20, resolved_settings.api_max_page_size)
+        if page_limit > resolved_settings.api_max_page_size:
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_page_size",
+                "Requested page size exceeds the configured maximum",
+            )
+        resolved_project_id = ProjectId(project_id)
+        try:
+            await asyncio.to_thread(
+                get_project_repository(request).get_project,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+            )
+            page = await asyncio.to_thread(
+                get_harness(request).store.list_for_user,
+                user_id=str(principal.user_id),
+                limit=page_limit,
+                cursor=cursor,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        except InvalidJobCursorError as error:
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_cursor",
+                "Take cursor is invalid",
+            ) from error
+        items: list[ProjectTakeResponse] = []
+        try:
+            for job in page.items:
+                items.extend(_project_takes_from_job(job, project_id=resolved_project_id))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "take_library_corrupt",
+                "A completed generation result is unavailable or invalid",
+            ) from error
+        return TakePageResponse(items=items, next_cursor=page.next_cursor)
+
+    @app.get(
         "/v1/operations/metrics",
         response_model=ServiceMetricsResponse,
         responses={401: {"model": ErrorResponse}, 429: {"model": ErrorResponse}},
@@ -2471,6 +2595,14 @@ def create_app(
                 "name": "X-User-Id",
                 "description": "Local development identity only",
             }
+        elif isinstance(resolved_authenticator, StaticCookieSessionAuthenticator):
+            security_name = "BrowserSessionCookie"
+            security_schemes[security_name] = {
+                "type": "apiKey",
+                "in": "cookie",
+                "name": resolved_authenticator.cookie_name,
+                "description": "Deployment-issued secure HttpOnly browser session",
+            }
         else:
             security_name = "BearerAuth"
             security_schemes[security_name] = {
@@ -2562,6 +2694,86 @@ def _parse_chat_event_cursor(value: str | None) -> int:
             "Chat event cursor is invalid",
         )
     return sequence
+
+
+def _project_takes_from_job(
+    job: GpuJob,
+    *,
+    project_id: ProjectId,
+) -> list[ProjectTakeResponse]:
+    if job.kind != "music.generate" or job.state is not JobState.SUCCEEDED:
+        return []
+    request_payload = _required_mapping(job.payload, "generation_request")
+    if _required_text(request_payload, "project_id") != str(project_id):
+        return []
+    result = _required_mapping(job.result, "generation")
+    batch_id = _required_text(result, "batch_id")
+    raw_takes = result.get("takes")
+    if not isinstance(raw_takes, list):
+        raise TypeError("Generation takes must be a list")
+    takes: list[ProjectTakeResponse] = []
+    for raw_take in raw_takes:
+        if not isinstance(raw_take, dict):
+            raise TypeError("Generation take must be an object")
+        take = _required_mapping(raw_take, "take")
+        audio = _required_mapping(raw_take, "audio_artifact")
+        manifest_artifact = _required_mapping(raw_take, "manifest_artifact")
+        manifest = _required_mapping(raw_take, "manifest")
+        if _required_text(manifest, "project_id") != str(project_id):
+            raise ValueError("Generation manifest project binding is invalid")
+        takes.append(
+            ProjectTakeResponse(
+                id=_required_text(take, "id"),
+                source_job_id=job.id,
+                batch_id=batch_id,
+                plan_revision_id=_required_text(take, "plan_revision_id"),
+                seed=_optional_integer(take, "seed"),
+                audio_artifact=_take_artifact_response(audio),
+                manifest_artifact=_take_artifact_response(manifest_artifact),
+                manifest=manifest,
+            )
+        )
+    return takes
+
+
+def _take_artifact_response(payload: dict[str, Any]) -> TakeArtifactResponse:
+    size_bytes = payload.get("size_bytes")
+    if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes < 1:
+        raise TypeError("Artifact size is invalid")
+    return TakeArtifactResponse(
+        id=_required_text(payload, "id"),
+        media_type=_required_text(payload, "media_type"),
+        size_bytes=size_bytes,
+        sha256=_required_text(payload, "sha256"),
+    )
+
+
+def _required_mapping(
+    payload: dict[str, Any] | None,
+    name: str,
+) -> dict[str, Any]:
+    if payload is None:
+        raise KeyError(name)
+    value = payload.get(name)
+    if not isinstance(value, dict):
+        raise TypeError(f"{name} must be an object")
+    return cast(dict[str, Any], value)
+
+
+def _required_text(payload: dict[str, Any], name: str) -> str:
+    value = payload.get(name)
+    if not isinstance(value, str) or not value:
+        raise TypeError(f"{name} must be a non-empty string")
+    return value
+
+
+def _optional_integer(payload: dict[str, Any], name: str) -> int | None:
+    value = payload.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"{name} must be an integer or null")
+    return value
 
 
 def _serialize_sse_event(event: JobEvent) -> str:

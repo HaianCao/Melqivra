@@ -8,6 +8,7 @@ from typing import Any, Protocol, cast
 
 from agent_music.artifact_service import ArtifactPublisher, ArtifactReader
 from agent_music.artifact_store import AtomicArtifactStore
+from agent_music.backends.fake_studio import FAKE_STUDIO_DESCRIPTOR
 from agent_music.backends.heartmula import HEARTMULA_DESCRIPTOR
 from agent_music.config import HarnessSettings
 from agent_music.domain import JsonObject, RevisionId, UserId, to_json_object
@@ -122,10 +123,13 @@ def build_default_result_processor(settings: HarnessSettings) -> JobResultProces
         publisher: ArtifactPublisher = build_artifact_service(settings)
     else:
         publisher = AtomicArtifactStore(settings.artifact_root)
+    descriptors: tuple[MusicBackendDescriptor, ...] = (HEARTMULA_DESCRIPTOR,)
+    if settings.runner == "fake":
+        descriptors += (FAKE_STUDIO_DESCRIPTOR,)
     return GenerationResultProcessor(
         artifact_publisher=publisher,
         transfer_root=settings.transfer_root,
-        descriptors=(HEARTMULA_DESCRIPTOR,),
+        descriptors=descriptors,
     )
 
 

@@ -58,6 +58,29 @@ class DoctorTests(unittest.TestCase):
             self.assertTrue((root / "artifacts").is_dir())
             self.assertTrue((root / "colab").is_dir())
 
+    def test_doctor_reports_planner_readiness_without_printing_secret(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = HarnessSettings(
+                database_path=root / "state" / "harness.db",
+                artifact_root=root / "artifacts",
+                transfer_root=root / "transfers",
+                runner="fake",
+                colab_cli_config=root / "colab" / "sessions.json",
+                planner_base_url="https://planner.example.test/v1",
+                planner_api_key="planner-secret-value",
+                planner_model="planner-model-pin",
+            )
+            output = io.StringIO()
+
+            with contextlib.redirect_stdout(output):
+                exit_code = asyncio.run(_doctor(settings))
+
+            self.assertEqual(0, exit_code)
+            self.assertIn("planner_configured=True", output.getvalue())
+            self.assertIn("planner_model=planner-model-pin", output.getvalue())
+            self.assertNotIn("planner-secret-value", output.getvalue())
+
     def test_worker_command_owns_and_closes_one_harness(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

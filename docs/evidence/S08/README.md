@@ -252,20 +252,77 @@ the interactive preview, so desktop and narrow visual QA remain unclaimed. No
 GPU/provider action or spending occurred. Exact results and cleanup are recorded
 in `generation-workflow-results.json`.
 
+## Fifth checkpoint: playable takes and production composition
+
+Completed generation results now appear as a tenant-scoped durable take library.
+The API derives typed take records only from the authenticated tenant's
+successful `music.generate` jobs and verifies each manifest remains bound to the
+requested project. The browser downloads audio through the authenticated
+artifact endpoint into short-lived object URLs, so both development identity
+headers and production cookies work without putting credentials in an `<audio>`
+URL. A/B selectors, native playback controls, backend/revision/model/license,
+audio format, environment, checksum, and full provenance manifest views survive
+reload from server state.
+
+The filesystem development artifact adapter now persists an atomic owner catalog
+beside immutable batches. It rejects cross-tenant reads, missing catalog state,
+changed metadata, changed bytes, and checksum/size/path mismatches after restart.
+Production S3/PostgreSQL authority is unchanged.
+
+`GPU_RUNNER=fake` adds one explicit `development_only` backend policy. It creates
+deterministic synthetic mono WAVs on CPU, then uses the same generation decoder,
+audio validation, atomic multi-take publication, job success fencing, manifest,
+and authorized download path as a real runner. It is never part of default
+backend routing and makes no music-quality, provider, or GPU claim.
+
+`melqivra serve` now composes the existing provider-neutral OpenAI-compatible
+planner automatically when the complete HTTPS base URL, API key, and model pin
+are configured. The planner still receives only typed allowlisted project and
+creative tools; owned replay/audit resources close on normal or failed
+composition. Missing configuration preserves the explicit `planner_unavailable`
+contract. Doctor reports only readiness and model, never the key.
+
+Production identity now has a concrete injected opaque cookie-session adapter.
+It ignores development identity headers, resolves tokens in constant time,
+returns a CSRF-required principal, and publishes the correct cookie OpenAPI
+scheme. Session issuance, rotation, secure flags, and the identity database stay
+deployment-owned.
+
+The complete local Python gate discovers 352 tests: 311 pass and forty-one
+expected service/provider tests skip without configured infrastructure. Strict
+mypy covers 95 source files, Ruff format/lint pass, critical scheduler/job-store
+coverage is 87%, distributions build, and dependency audit finds no known
+vulnerability. A fresh locked web install passes twelve component/contract tests,
+including authorized audio, A/B selection, reload reconstruction, and axe;
+typecheck, production build, and high-severity npm audit pass with zero known
+vulnerabilities.
+
+A disposable PostgreSQL 17 plus pinned non-root MinIO environment passes all
+57 migration, job, project, approval, tool replay, chat, artifact, quota,
+backup/restore, and multi-process recovery contracts at 82% combined adapter
+coverage. The chat-inclusive fresh restore preserves immutable turns/events and
+tenant isolation. That run found and fixed one real integration regression: the
+S07 recovery reset now includes the S08 chat tables before truncating projects.
+Both containers and the named MinIO volume were removed.
+
+The local acceptance API and Vite preview both returned HTTP 200. A deterministic
+chat executor can take a blank browser-created project to reviewable brief,
+blueprint, and generation-plan revisions without accepting them; exact browser
+acceptance/approval then targets the synthetic two-take path. Interactive
+execution could not be observed because the browser-control host returned
+`browser access host is unavailable`. Per the required computer-control workflow,
+no alternate browser automation was improvised. Exact results and cleanup are in
+`final-studio-results.json`.
+
 ## Current blockers and limits
 
-- Playable take lists, manifest summaries, audio comparison, and the final
-  browser chat-to-audio demo are not implemented yet.
-- The CLI-created service intentionally has no planner secret/configuration
-  surface yet. Production composition must inject the bounded chat executor;
-  otherwise the durable UI reports `planner_unavailable` without mutation.
-- The updated chat-inclusive PostgreSQL/S3 fresh-restore integration was not run
-  locally because no S3-compatible endpoint was configured.
-- Production identity issuance is deployment-owned; S08 must provide and test
-  a concrete injected session adapter without implementing a password database.
-- Interactive desktop and narrow-viewport inspection remains pending because
-  the environment exposed no browser-control host. Automated accessibility,
-  component, type, build, and responsive CSS checks pass.
+- All planned S08 product code and non-interactive contracts are implemented.
+  Stage closure remains blocked only on observing the required desktop,
+  keyboard/focus, narrow-viewport, compare/play, and reload browser demo because
+  the browser-control host is unavailable.
+- Production session issuance is deployment-owned; the repository supplies the
+  authenticated cookie/CSRF verifier but intentionally does not implement a
+  password or identity database.
 - Real backend capability limits remain unchanged. Unsupported operations must
   remain explicit, and no new GPU or provider claim is authorized by this stage
   start.

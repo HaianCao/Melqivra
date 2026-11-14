@@ -5,6 +5,8 @@ from __future__ import annotations
 import unittest
 
 from agent_music.backend_routing import (
+    DEFAULT_BACKEND_POLICIES,
+    FAKE_BACKEND_POLICY,
     BackendIntent,
     BackendReleaseStatus,
     propose_backends,
@@ -31,6 +33,22 @@ class BackendRoutingTests(unittest.TestCase):
             (),
             propose_backends(
                 BackendIntent("text2music", "vi", VocalMode.INSTRUMENTAL, 45.0)
+            ).options,
+        )
+
+    def test_fake_backend_is_explicit_development_only_policy(self) -> None:
+        self.assertNotIn(FAKE_BACKEND_POLICY, DEFAULT_BACKEND_POLICIES)
+        proposal = propose_backends(
+            BackendIntent("text2music", "und", VocalMode.INSTRUMENTAL, 4.0),
+            policies=(*DEFAULT_BACKEND_POLICIES, FAKE_BACKEND_POLICY),
+        )
+        self.assertEqual(("fake_studio",), tuple(x.backend_id for x in proposal.options))
+        self.assertEqual(BackendReleaseStatus.DEVELOPMENT_ONLY, proposal.options[0].status)
+        self.assertEqual(
+            (),
+            propose_backends(
+                BackendIntent("text2music", "und", VocalMode.VOCAL, 4.0),
+                policies=(FAKE_BACKEND_POLICY,),
             ).options,
         )
 

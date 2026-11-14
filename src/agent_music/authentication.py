@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 from collections.abc import Mapping
 from dataclasses import dataclass
+from http.cookies import CookieError, SimpleCookie
 from typing import Protocol
 
 from agent_music.domain import UserId, validate_identifier
@@ -72,3 +73,67 @@ class StaticBearerAuthenticator:
         if matched is None:
             raise AuthenticationError("Bearer token is invalid")
         return Principal(matched, str(matched), "bearer")
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserSession:
+    """Deployment-issued browser session metadata; the opaque token stays HttpOnly."""
+
+    user_id: UserId
+    subject: str
+    csrf_token: str
+
+
+class StaticCookieSessionAuthenticator:
+    """Injected same-origin cookie-session adapter for bounded deployments and tests."""
+
+    def __init__(
+        self,
+        sessions: Mapping[str, BrowserSession],
+        *,
+        cookie_name: str = "melqivra_session",
+    ) -> None:
+        if not sessions:
+            raise ValueError("At least one browser session is required")
+        if not cookie_name or any(character in cookie_name for character in " ;=\r\n"):
+            raise ValueError("Session cookie name is invalid")
+        normalized: list[tuple[str, BrowserSession]] = []
+        for token, session in sessions.items():
+            if len(token) < 16 or len(token) > 4096:
+                raise ValueError("Session tokens must contain 16 to 4096 characters")
+            validate_identifier(str(session.user_id))
+            if not session.subject.strip() or len(session.subject) > 512:
+                raise ValueError("Session subject is invalid")
+            if len(session.csrf_token) < 16 or len(session.csrf_token) > 4096:
+                raise ValueError("CSRF tokens must contain 16 to 4096 characters")
+            normalized.append((token, session))
+        self._sessions = tuple(normalized)
+        self._cookie_name = cookie_name
+
+    @property
+    def cookie_name(self) -> str:
+        """Return the deployment-visible cookie name without exposing session tokens."""
+
+        return self._cookie_name
+
+    def authenticate(self, headers: Mapping[str, str]) -> Principal:
+        cookie = SimpleCookie()
+        try:
+            cookie.load(headers.get("cookie", ""))
+        except CookieError as error:
+            raise AuthenticationError("Browser session cookie is invalid") from error
+        morsel = cookie.get(self._cookie_name)
+        credential = morsel.value if morsel is not None else ""
+        matched: BrowserSession | None = None
+        for token, session in self._sessions:
+            if hmac.compare_digest(credential, token):
+                matched = session
+        if matched is None:
+            raise AuthenticationError("Browser session is required")
+        return Principal(
+            matched.user_id,
+            matched.subject,
+            "cookie_session",
+            csrf_required=True,
+            csrf_token=matched.csrf_token,
+        )
