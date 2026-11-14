@@ -35,6 +35,8 @@ class ServiceObservabilityTests(unittest.TestCase):
             "/v1/projects/prj_private/documents/lyrics/revisions/rev_private": (
                 "project_documents"
             ),
+            "/v1/evaluations/experiments/exp_private/reports": "evaluations",
+            "/v1/evaluations/assignments/asg_private/sample-a/audio": "evaluations",
             "/v1/unknown/private": "unknown",
         }
         for path, expected in cases.items():

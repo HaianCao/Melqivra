@@ -95,6 +95,11 @@ POSTGRES_MIGRATIONS = (
         name="chat_replay_store",
         resource="migrations/postgresql/0010_create_chat_replay_store.sql",
     ),
+    PostgresMigration(
+        version=11,
+        name="evaluation_evidence",
+        resource="migrations/postgresql/0011_create_evaluation_evidence.sql",
+    ),
 )
 
 

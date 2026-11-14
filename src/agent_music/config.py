@@ -86,6 +86,7 @@ class HarnessSettings:
     api_sse_poll_seconds: float = 0.25
     api_sse_keepalive_seconds: float = 15.0
     api_sse_batch_size: int = 100
+    evaluation_telemetry_enabled: bool = False
     planner_base_url: str = ""
     planner_api_key: str = field(default="", repr=False)
     planner_model: str = ""
@@ -204,6 +205,7 @@ class HarnessSettings:
             api_sse_poll_seconds=float(os.getenv("API_SSE_POLL_SECONDS", "0.25")),
             api_sse_keepalive_seconds=float(os.getenv("API_SSE_KEEPALIVE_SECONDS", "15")),
             api_sse_batch_size=int(os.getenv("API_SSE_BATCH_SIZE", "100")),
+            evaluation_telemetry_enabled=_env_bool("EVALUATION_TELEMETRY_ENABLED", False),
             planner_base_url=os.getenv("PLANNER_BASE_URL", "").strip(),
             planner_api_key=os.getenv("PLANNER_API_KEY", "").strip(),
             planner_model=os.getenv("PLANNER_MODEL", "").strip(),
