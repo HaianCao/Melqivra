@@ -1,0 +1,92 @@
+{
+  "browser_cli": {
+    "audio_iteration": {
+      "alignment_confidence": 0,
+      "alignment_threshold": 0.92,
+      "audition_mutations": 0,
+      "derived_take_id": "take_979599277a0395cf30ae22b0",
+      "executed_operation": "repaint",
+      "export_checksums": {
+        "derived_manifest": "6f3c57da8ffb544fd75132de6f18cde65da1155e244212f3e678a002bf43244e",
+        "flac": "2fbae50522ff6ab6ab03519f644748b865717b71f229d46129cc6c4790b6a51f",
+        "mp3": "d396e3752cb7bc5e6d1a5d6dc1cf49fe84f9c3beff19cfacf406f5dda11295fd",
+        "source_manifest": "b8246406d905971e3139e7b643d643347edcc929c76617cd8d79a0caab485a37",
+        "wav": "8981f5255391f5c5c9f3fbdb0498afca0d39e128bbfa5edf9613f853a4d978ab"
+      },
+      "lineage_depth": 1,
+      "loudness_matched_ab": true,
+      "requested_operation": "regenerate_section",
+      "source_bit_identical_after_edit": true,
+      "source_sha256": "3a6fe95af2f22cc9d3adf264c3bbedfb32d5143166cff49c2251596faff785b2",
+      "source_take_id": "take_ebea4b436e7ac4fbc437cfce",
+      "timed_lyrics_exports_hidden": true
+    },
+    "axe_desktop_passes": 31,
+    "axe_narrow_passes": 31,
+    "axe_violations": 0,
+    "browser": "Chrome 157.0.8103.51",
+    "browser_errors": 0,
+    "desktop_viewport": [
+      1440,
+      1000
+    ],
+    "horizontal_overflow": false,
+    "narrow_viewport": [
+      390,
+      844
+    ],
+    "playable_takes": 3,
+    "reload_recovery": "passed",
+    "status": "passed"
+  },
+  "checkpoints": {
+    "browser_cli": "17ea046",
+    "contracts": "c9bdfcc",
+    "execution_and_export": "9d71e86",
+    "timeline_contrast_fix": "c6938dd",
+    "web_studio": "1158c41"
+  },
+  "cleanup": {
+    "browser_state_removed": true,
+    "preview_processes_removed": true,
+    "s09_named_containers_after": 0,
+    "s09_named_volumes_after": 0
+  },
+  "environment": {
+    "chrome": "157.0.8103.51",
+    "docker_engine": "29.4.3",
+    "ffmpeg": "2026-08-23-git-1019f8f036",
+    "node": "24.13.1",
+    "npm": "11.13.0",
+    "operating_system": "Windows x86_64",
+    "python": "3.13.9",
+    "uv": "0.12.23"
+  },
+  "gpu_or_provider_activity": false,
+  "python": {
+    "coverage_percent": 87,
+    "mypy_source_files": 101,
+    "passed": 322,
+    "skipped": 41,
+    "tests_discovered": 363
+  },
+  "real_postgresql_minio": {
+    "combined_adapter_branch_coverage_percent": 82,
+    "failed": 0,
+    "minio_image": "alpine/minio@sha256:cf23643a6cf9ce159c57643ceb88279e431262282428c9e0bf3a7ef1a97e84b4",
+    "passed": 57,
+    "postgres_image": "postgres:17-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065",
+    "postgres_version": "17.12",
+    "status": "passed"
+  },
+  "recorded_at": "2026-11-14",
+  "status": "passed",
+  "web": {
+    "axe": "passed",
+    "build": "passed",
+    "npm_high_vulnerabilities": 0,
+    "s08_cli_regression": "passed",
+    "tests_passed": 13,
+    "typecheck": "passed"
+  }
+}
