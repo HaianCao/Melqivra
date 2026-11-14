@@ -201,6 +201,75 @@ class AgentHarnessTests(unittest.TestCase):
         self.assertEqual(2, attempts)
         self.assertNotIn("private prompt", str(raised.exception))
 
+    def test_client_maps_domain_tool_names_to_provider_safe_names(self) -> None:
+        captured: list[dict[str, object]] = []
+        response = {
+            "choices": [
+                {
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_safe",
+                                "function": {
+                                    "name": "lyrics_edit",
+                                    "arguments": '{"text":"new"}',
+                                },
+                            }
+                        ],
+                    },
+                }
+            ]
+        }
+
+        class Reply:
+            def read(self) -> bytes:
+                return json.dumps(response).encode()
+
+        def opener(request: object, timeout: float) -> Reply:
+            captured.append(json.loads(request.data))  # type: ignore[attr-defined]
+            return Reply()
+
+        client = OpenAICompatibleClient(
+            base_url="https://provider.test/v1",
+            api_key="secret",
+            model="model",
+            opener=opener,
+        )
+        reply = client.complete(
+            [
+                Message(
+                    Role.ASSISTANT,
+                    "",
+                    tool_calls=(ToolCall("call_prior", "lyrics.edit", {"text": "old"}),),
+                ),
+                Message(Role.TOOL, "{}", "lyrics.edit", "call_prior"),
+            ],
+            [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "lyrics.edit",
+                        "description": "Edit lyrics",
+                        "parameters": {"type": "object"},
+                    },
+                }
+            ],
+        )
+
+        self.assertEqual("lyrics.edit", reply.tool_calls[0].name)
+        payload = captured[0]
+        function = payload["tools"][0]["function"]  # type: ignore[index]
+        self.assertEqual("lyrics_edit", function["name"])  # type: ignore[index]
+        assistant = payload["messages"][0]  # type: ignore[index]
+        self.assertEqual(
+            "lyrics_edit",
+            assistant["tool_calls"][0]["function"]["name"],  # type: ignore[index]
+        )
+        tool_message = payload["messages"][1]  # type: ignore[index]
+        self.assertEqual("lyrics_edit", tool_message["name"])  # type: ignore[index]
+
     def test_client_rejects_non_object_tool_arguments(self) -> None:
         raw = (
             b'{"choices":[{"message":{"tool_calls":[{"id":"c","function":'

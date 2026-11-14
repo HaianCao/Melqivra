@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, cast
 
-from agent_music.domain import JsonObject, ProjectId, UserId
+from agent_music.domain import JsonObject, JsonValue, ProjectId, UserId
 from agent_music.tool_execution_repository import (
     AuditEvent,
     InMemoryToolExecutionRepository,
@@ -266,13 +267,14 @@ class OpenAICompatibleClient:
         self._opener = opener
 
     def complete(self, messages: Sequence[Message], tools: Sequence[JsonObject]) -> PlannerReply:
+        encoded_tools, domain_to_provider, provider_to_domain = self._encode_tools(tools)
         payload: JsonObject = {
             "model": self._model,
-            "messages": [self._encode_message(message) for message in messages],
+            "messages": [self._encode_message(message, domain_to_provider) for message in messages],
             "temperature": 0,
         }
-        if tools:
-            payload["tools"] = list(tools)
+        if encoded_tools:
+            payload["tools"] = cast(JsonValue, encoded_tools)
         request = urllib.request.Request(
             self._url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -286,7 +288,7 @@ class OpenAICompatibleClient:
             try:
                 response = self._opener(request, timeout=self._timeout)
                 raw = response.read()
-                return self._decode(raw)
+                return self._decode(raw, provider_to_domain)
             except urllib.error.HTTPError as error:
                 if error.code not in {429, 500, 502, 503, 504} or attempt + 1 == self._max_attempts:
                     raise PlannerError(f"Planner HTTP failure: {error.code}") from error
@@ -295,11 +297,57 @@ class OpenAICompatibleClient:
                     raise PlannerError("Planner transport failure") from error
         raise PlannerError("Planner retry budget exhausted")
 
+    @classmethod
+    def _encode_tools(
+        cls, tools: Sequence[JsonObject]
+    ) -> tuple[list[JsonObject], dict[str, str], dict[str, str]]:
+        encoded: list[JsonObject] = []
+        domain_to_provider: dict[str, str] = {}
+        provider_to_domain: dict[str, str] = {}
+        for tool in tools:
+            function = tool.get("function")
+            if not isinstance(function, dict):
+                raise PlannerError("Planner tool schema is invalid")
+            domain_name = function.get("name")
+            if not isinstance(domain_name, str) or not domain_name:
+                raise PlannerError("Planner tool schema is invalid")
+            provider_name = cls._provider_tool_name(domain_name, provider_to_domain)
+            domain_to_provider[domain_name] = provider_name
+            provider_to_domain[provider_name] = domain_name
+            encoded_function = cast(JsonObject, dict(function))
+            encoded_function["name"] = provider_name
+            encoded_tool = cast(JsonObject, dict(tool))
+            encoded_tool["function"] = encoded_function
+            encoded.append(encoded_tool)
+        return encoded, domain_to_provider, provider_to_domain
+
     @staticmethod
-    def _encode_message(message: Message) -> JsonObject:
+    def _provider_tool_name(name: str, used: Mapping[str, str]) -> str:
+        normalized = "".join(
+            character
+            if character.isascii() and (character.isalnum() or character in {"_", "-"})
+            else "_"
+            for character in name
+        )
+        if not normalized:
+            normalized = "tool"
+        candidate = normalized[:64]
+        if candidate not in used:
+            return candidate
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+        candidate = f"{normalized[:51]}_{digest}"
+        if candidate in used:
+            raise PlannerError("Planner tool names collide after provider normalization")
+        return candidate
+
+    @staticmethod
+    def _encode_message(
+        message: Message, tool_names: Mapping[str, str] | None = None
+    ) -> JsonObject:
+        resolved_names = tool_names or {}
         encoded: JsonObject = {"role": message.role.value, "content": message.content}
         if message.name is not None:
-            encoded["name"] = message.name
+            encoded["name"] = resolved_names.get(message.name, message.name)
         if message.tool_call_id is not None:
             encoded["tool_call_id"] = message.tool_call_id
         if message.tool_calls:
@@ -308,7 +356,7 @@ class OpenAICompatibleClient:
                     "id": call.id,
                     "type": "function",
                     "function": {
-                        "name": call.name,
+                        "name": resolved_names.get(call.name, call.name),
                         "arguments": json.dumps(
                             call.arguments,
                             ensure_ascii=False,
@@ -322,7 +370,8 @@ class OpenAICompatibleClient:
         return encoded
 
     @staticmethod
-    def _decode(raw: bytes) -> PlannerReply:
+    def _decode(raw: bytes, tool_names: Mapping[str, str] | None = None) -> PlannerReply:
+        resolved_names = tool_names or {}
         try:
             payload = json.loads(raw)
             choice = payload["choices"][0]
@@ -335,7 +384,9 @@ class OpenAICompatibleClient:
                 decoded_calls.append(
                     ToolCall(
                         id=str(item["id"]),
-                        name=str(item["function"]["name"]),
+                        name=resolved_names.get(
+                            str(item["function"]["name"]), str(item["function"]["name"])
+                        ),
                         arguments=cast(JsonObject, arguments),
                     )
                 )

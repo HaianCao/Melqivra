@@ -253,6 +253,8 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   const { container } = render(<App />);
 
   expect(await screen.findByRole("heading", { name: "Tool call proposed" })).not.toBeNull();
+  expect(container.querySelector(".studio-app.chat-mode")).not.toBeNull();
+  expect(container.querySelector(".workspace.workspace-chat")).not.toBeNull();
   expect(screen.getByRole("heading", { name: "Revision-backed diff" })).not.toBeNull();
   expect(screen.getByRole("heading", { name: "Approval required" })).not.toBeNull();
   expect(screen.getByRole("heading", { name: "Tool result" })).not.toBeNull();

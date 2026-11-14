@@ -2331,7 +2331,11 @@ export default function App() {
   }
 
   return (
-    <div className="studio-app">
+    <div
+      className={
+        selected !== null && workspaceMode === "chat" ? "studio-app chat-mode" : "studio-app"
+      }
+    >
       <a className="skip-link" href="#studio-workspace">
         Skip to studio workspace
       </a>
@@ -2414,7 +2418,10 @@ export default function App() {
           </button>
         </main>
       ) : (
-        <div className="workspace" id="studio-workspace">
+        <div
+          className={workspaceMode === "chat" ? "workspace workspace-chat" : "workspace"}
+          id="studio-workspace"
+        >
           <ProjectNavigation
             projects={projects}
             selectedId={selected?.id ?? null}
