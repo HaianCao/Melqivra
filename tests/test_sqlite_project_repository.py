@@ -16,6 +16,7 @@ from agent_music.domain import (
 )
 from agent_music.project_repository import (
     CorruptRevisionError,
+    InvalidProjectCursorError,
     RevisionConflictError,
     SqliteProjectRepository,
     content_checksum,
@@ -154,6 +155,43 @@ class SqliteProjectRepositoryTests(unittest.TestCase):
                 expected_working_revision_id=None,
                 actor="bob",
                 reason="unauthorized",
+            )
+
+    def test_project_pagination_is_stable_and_tenant_scoped(self) -> None:
+        second = self.repository.create_project(
+            owner_id=self.alice,
+            title="Second",
+            project_id=ProjectId("prj_second"),
+            created_at=2.0,
+        )
+        third = self.repository.create_project(
+            owner_id=self.alice,
+            title="Third",
+            project_id=ProjectId("prj_third"),
+            created_at=3.0,
+        )
+        self.repository.create_project(
+            owner_id=UserId("usr_bob"),
+            title="Private",
+            project_id=ProjectId("prj_private"),
+            created_at=1.5,
+        )
+
+        first_page = self.repository.list_projects(owner_id=self.alice, limit=2)
+        self.assertEqual((self.project, second), first_page.items)
+        self.assertEqual(str(second.id), first_page.next_cursor)
+        second_page = self.repository.list_projects(
+            owner_id=self.alice,
+            limit=2,
+            cursor=first_page.next_cursor,
+        )
+        self.assertEqual((third,), second_page.items)
+        self.assertIsNone(second_page.next_cursor)
+        with self.assertRaises(InvalidProjectCursorError):
+            self.repository.list_projects(
+                owner_id=UserId("usr_bob"),
+                limit=2,
+                cursor=str(second.id),
             )
 
     def test_database_trigger_prevents_revision_mutation(self) -> None:

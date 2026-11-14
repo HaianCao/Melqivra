@@ -26,6 +26,11 @@ dist/
 build/
 *.egg-info/
 
+# Web
+node_modules/
+web/coverage/
+*.tsbuildinfo
+
 # IDE and operating system
 .idea/
 .vscode/

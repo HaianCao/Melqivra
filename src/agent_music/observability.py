@@ -16,6 +16,7 @@ _TRACEPARENT = re.compile(
 _JOB_ITEM = re.compile(r"^/v1/gpu/jobs/[^/]+$")
 _JOB_EVENTS = re.compile(r"^/v1/gpu/jobs/[^/]+/events$")
 _ARTIFACT_ITEM = re.compile(r"^/v1/artifacts/[^/]+$")
+_PROJECT_ITEM = re.compile(r"^/v1/projects/[^/]+$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +156,8 @@ def classify_http_route(path: str) -> str:
         "/v1/gpu/runner": "gpu_runner",
         "/v1/gpu/jobs": "gpu_jobs_collection",
         "/v1/operations/metrics": "operations_metrics",
+        "/v1/projects": "projects_collection",
+        "/v1/session": "session",
     }
     if path in exact:
         return exact[path]
@@ -164,6 +167,8 @@ def classify_http_route(path: str) -> str:
         return "gpu_job_item"
     if _ARTIFACT_ITEM.fullmatch(path):
         return "artifact_item"
+    if _PROJECT_ITEM.fullmatch(path):
+        return "project_item"
     return "unknown"
 
 
@@ -181,6 +186,9 @@ def allowed_route_classes() -> frozenset[str]:
             "health",
             "openapi",
             "operations_metrics",
+            "project_item",
+            "projects_collection",
+            "session",
             "unknown",
         }
     )

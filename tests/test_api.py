@@ -7,6 +7,7 @@ import json
 import logging
 import tempfile
 import unittest
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,12 +15,13 @@ import httpx
 
 from agent_music.api import create_app
 from agent_music.artifact_service import ArtifactDownload
-from agent_music.authentication import StaticBearerAuthenticator
+from agent_music.authentication import Principal, StaticBearerAuthenticator
 from agent_music.config import HarnessSettings
 from agent_music.domain import ArtifactId, ProjectId, UserId
 from agent_music.job_store import SqliteJobStore
 from agent_music.object_store import ObjectIntegrityError
 from agent_music.observability import InMemoryServiceTelemetry
+from agent_music.project_repository import SqliteProjectRepository
 from agent_music.rate_limit import InMemoryRateLimiter
 from agent_music.scheduler import GpuHarness
 
@@ -45,8 +47,13 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             api_max_page_size=2,
         )
         self.harness = GpuHarness(self.settings)
+        self.project_repository = SqliteProjectRepository(root / "projects.db")
         await self.harness.start()
-        app = create_app(self.settings, self.harness)
+        app = create_app(
+            self.settings,
+            self.harness,
+            project_repository=self.project_repository,
+        )
         app.state.harness = self.harness
         self.client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -56,6 +63,7 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.client.aclose()
         await self.harness.close()
+        self.project_repository.close()
         self.temporary.cleanup()
 
     @staticmethod
@@ -125,6 +133,145 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("lease_owner", owner_get.json())
         self.assertNotIn("lease_token", owner_get.json())
 
+    async def test_session_and_project_dashboard_are_tenant_scoped(self) -> None:
+        session = await self.client.get(
+            "/v1/session",
+            headers=self._headers("alice"),
+        )
+        self.assertEqual(200, session.status_code, session.text)
+        self.assertEqual(
+            {
+                "user_id": "alice",
+                "subject": "alice",
+                "authentication_method": "development_header",
+                "csrf_token": None,
+            },
+            session.json(),
+        )
+
+        created = await self.client.post(
+            "/v1/projects",
+            headers=self._headers("alice"),
+            json={"title": "First light"},
+        )
+        self.assertEqual(201, created.status_code, created.text)
+        created_id = str(created.json()["id"])
+        self.assertEqual("First light", created.json()["title"])
+
+        self.project_repository.create_project(
+            owner_id=UserId("alice"),
+            title="Second song",
+            project_id=ProjectId("prj_second_song"),
+            created_at=created.json()["created_at"] + 1,
+        )
+        self.project_repository.create_project(
+            owner_id=UserId("alice"),
+            title="Third song",
+            project_id=ProjectId("prj_third_song"),
+            created_at=created.json()["created_at"] + 2,
+        )
+        self.project_repository.create_project(
+            owner_id=UserId("bob"),
+            title="Private song",
+            project_id=ProjectId("prj_private_song"),
+            created_at=created.json()["created_at"] + 3,
+        )
+
+        first_page = await self.client.get(
+            "/v1/projects?limit=2",
+            headers=self._headers("alice"),
+        )
+        self.assertEqual(200, first_page.status_code, first_page.text)
+        self.assertEqual(
+            [created_id, "prj_second_song"],
+            [item["id"] for item in first_page.json()["items"]],
+        )
+        cursor = str(first_page.json()["next_cursor"])
+        second_page = await self.client.get(
+            f"/v1/projects?limit=2&cursor={cursor}",
+            headers=self._headers("alice"),
+        )
+        self.assertEqual(
+            ["prj_third_song"],
+            [item["id"] for item in second_page.json()["items"]],
+        )
+        self.assertIsNone(second_page.json()["next_cursor"])
+
+        detail = await self.client.get(
+            f"/v1/projects/{created_id}",
+            headers=self._headers("alice"),
+        )
+        self.assertEqual(200, detail.status_code, detail.text)
+        self.assertEqual(created_id, detail.json()["project"]["id"])
+        self.assertEqual([], detail.json()["selections"])
+
+        for path in (
+            f"/v1/projects/{created_id}",
+            "/v1/projects/prj_missing_song",
+        ):
+            hidden = await self.client.get(path, headers=self._headers("bob"))
+            self.assertEqual(404, hidden.status_code, hidden.text)
+            self.assertEqual("project_not_found", hidden.json()["error"]["code"])
+
+        foreign_cursor = await self.client.get(
+            f"/v1/projects?limit=2&cursor={cursor}",
+            headers=self._headers("bob"),
+        )
+        self.assertEqual(400, foreign_cursor.status_code, foreign_cursor.text)
+        self.assertEqual("invalid_cursor", foreign_cursor.json()["error"]["code"])
+
+        invalid = await self.client.post(
+            "/v1/projects",
+            headers=self._headers("alice"),
+            json={"title": "   "},
+        )
+        self.assertEqual(422, invalid.status_code, invalid.text)
+        self.assertEqual("invalid_project", invalid.json()["error"]["code"])
+
+    async def test_cookie_session_mutations_require_exact_csrf_token(self) -> None:
+        class CookieAuthenticator:
+            def authenticate(self, headers: Mapping[str, str]) -> Principal:
+                del headers
+                return Principal(
+                    UserId("usr_cookie"),
+                    "session-subject",
+                    "session_cookie",
+                    csrf_required=True,
+                    csrf_token="csrf-exact-token",
+                )
+
+        injected_settings = replace(self.settings, api_auth_mode="injected")
+        app = create_app(
+            injected_settings,
+            self.harness,
+            CookieAuthenticator(),
+            project_repository=self.project_repository,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            session = await client.get("/v1/session")
+            self.assertEqual(200, session.status_code, session.text)
+            self.assertEqual("csrf-exact-token", session.json()["csrf_token"])
+
+            missing = await client.post("/v1/projects", json={"title": "Blocked"})
+            wrong = await client.post(
+                "/v1/projects",
+                headers={"X-CSRF-Token": "wrong-token"},
+                json={"title": "Blocked"},
+            )
+            for response in (missing, wrong):
+                self.assertEqual(403, response.status_code, response.text)
+                self.assertEqual("csrf_validation_failed", response.json()["error"]["code"])
+
+            accepted = await client.post(
+                "/v1/projects",
+                headers={"X-CSRF-Token": "csrf-exact-token"},
+                json={"title": "Allowed"},
+            )
+            self.assertEqual(201, accepted.status_code, accepted.text)
+
     async def test_request_ids_authentication_and_validation_errors_are_stable(self) -> None:
         missing = await self.client.get("/v1/gpu/jobs")
         self.assertEqual(401, missing.status_code)
@@ -139,6 +286,14 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("client-request-123", supplied.headers["X-Request-ID"])
         self.assertEqual("nosniff", supplied.headers["X-Content-Type-Options"])
         self.assertEqual("no-store", supplied.headers["Cache-Control"])
+        self.assertEqual(
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            supplied.headers["Content-Security-Policy"],
+        )
+        self.assertEqual("same-origin", supplied.headers["Cross-Origin-Resource-Policy"])
+        self.assertEqual("no-referrer", supplied.headers["Referrer-Policy"])
+        self.assertEqual("DENY", supplied.headers["X-Frame-Options"])
+        self.assertNotIn("Content-Security-Policy", (await self.client.get("/healthz")).headers)
 
         openapi = (await self.client.get("/openapi.json")).json()
         self.assertIn(
@@ -305,6 +460,9 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             "/v1/gpu/jobs",
             "/v1/artifacts/{artifact_id}",
             "/v1/operations/metrics",
+            "/v1/projects",
+            "/v1/projects/{project_id}",
+            "/v1/session",
         ):
             with self.subTest(path=path):
                 for operation in schema["paths"][path].values():
