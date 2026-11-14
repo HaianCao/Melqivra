@@ -7,7 +7,7 @@
   text-rendering: optimizeLegibility;
   --ink: #f3eee6;
   --muted: #aaa39a;
-  --faint: #777168;
+  --faint: #969087;
   --canvas: #11100f;
   --surface: #191816;
   --surface-raised: #211f1c;
@@ -1408,6 +1408,15 @@ code {
   justify-content: space-between;
   align-items: flex-start;
   gap: 1rem;
+}
+
+.take-library-heading > div,
+.take-card-heading > div {
+  min-width: 0;
+}
+
+.take-card-heading h3 {
+  overflow-wrap: anywhere;
 }
 
 .comparison-controls {
