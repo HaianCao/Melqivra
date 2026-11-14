@@ -35,6 +35,7 @@ class AudioValidationTests(unittest.TestCase):
             self.assertTrue(result["passed"])
             self.assertFalse(result["silent"])
             self.assertFalse(result["clipped"])
+        self.assertLess(result["rms_dbfs"], 0)
 
     def test_silent_clipped_and_wrong_duration_fail(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

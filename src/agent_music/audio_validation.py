@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import math
 import wave
 from pathlib import Path
 
@@ -37,6 +38,9 @@ def validate_pcm16_wav(
     if not samples:
         raise ValueError("Backend artifact has no audio samples")
     absolute_peak = max(abs(sample) for sample in samples)
+    mean_square = sum(float(sample) ** 2 for sample in samples) / len(samples)
+    rms = math.sqrt(mean_square)
+    rms_dbfs = 20 * math.log10(rms / 32_768) if rms > 0 else -120.0
     duration_seconds = frames / sample_rate_hz
     tolerance = (
         duration_tolerance_seconds
@@ -57,4 +61,5 @@ def validate_pcm16_wav(
         "silent": silent,
         "clipped": clipped,
         "absolute_peak": absolute_peak / 32_768,
+        "rms_dbfs": rms_dbfs,
     }

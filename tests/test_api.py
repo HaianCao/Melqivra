@@ -575,6 +575,199 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(400, invalid.status_code, invalid.text)
         self.assertEqual("invalid_cursor", invalid.json()["error"]["code"])
 
+    async def test_focused_iteration_requires_exact_approval_and_recovers_cancel(self) -> None:
+        cast(FakeRunner, self.harness.runner)._job_seconds = 0.01
+        project_id = self._create_fake_generation_project()
+        headers = self._headers("alice")
+        overview = await self.client.get(
+            f"/v1/projects/{project_id}/generation",
+            headers=headers,
+        )
+        candidate = next(
+            item for item in overview.json()["candidates"] if item["backend_id"] == "fake_studio"
+        )
+        generation_exact = {
+            "backend_id": candidate["backend_id"],
+            "request_checksum": candidate["request_checksum"],
+        }
+        proposed = await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals",
+            headers=headers,
+            json=generation_exact,
+        )
+        generation_approval = proposed.json()["approval_id"]
+        await self.client.post(
+            f"/v1/projects/{project_id}/generation/approvals/{generation_approval}/decision",
+            headers=headers,
+            json={**generation_exact, "approved": True},
+        )
+        generated = await self.client.post(
+            f"/v1/projects/{project_id}/generation/jobs",
+            headers=headers,
+            json={**generation_exact, "approval_id": generation_approval},
+        )
+        for _ in range(300):
+            root_state = self.harness.store.get(generated.json()["id"]).state.value
+            if root_state in {"succeeded", "failed", "dead_lettered"}:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual("succeeded", root_state)
+        takes = await self.client.get(
+            f"/v1/projects/{project_id}/takes?limit=2",
+            headers=headers,
+        )
+        source = takes.json()["items"][0]
+        source_audio = await self.client.get(
+            f"/v1/artifacts/{source['audio_artifact']['id']}",
+            headers=headers,
+        )
+        review_body = {
+            "requested_operation": "regenerate_section",
+            "start_seconds": 5.0,
+            "end_seconds": 10.0,
+            "section_id": "sec_chorus",
+            "instruction": "Make the chorus brighter while preserving every other sample.",
+            "seed": 901,
+            "reference_take_id": None,
+        }
+        reviewed = await self.client.post(
+            f"/v1/projects/{project_id}/takes/{source['id']}/iterations/review",
+            headers=headers,
+            json=review_body,
+        )
+        self.assertEqual(200, reviewed.status_code, reviewed.text)
+        iteration = reviewed.json()
+        self.assertEqual("local_edit", iteration["plan"]["execution_mode"])
+        self.assertEqual("repaint", iteration["plan"]["executed_operation"])
+        self.assertIsNone(iteration["approval"])
+        exact: dict[str, object] = {
+            **review_body,
+            "request_checksum": iteration["request_checksum"],
+        }
+
+        stale = await self.client.post(
+            f"/v1/projects/{project_id}/takes/{source['id']}/iterations/approvals",
+            headers=headers,
+            json={**exact, "request_checksum": "b" * 64},
+        )
+        self.assertEqual(409, stale.status_code, stale.text)
+        proposed_iteration = await self.client.post(
+            f"/v1/projects/{project_id}/takes/{source['id']}/iterations/approvals",
+            headers=headers,
+            json=exact,
+        )
+        self.assertEqual(201, proposed_iteration.status_code, proposed_iteration.text)
+        approval_id = proposed_iteration.json()["approval_id"]
+        approved = await self.client.post(
+            f"/v1/projects/{project_id}/takes/{source['id']}/iterations/approvals/{approval_id}/decision",
+            headers=headers,
+            json={**exact, "approved": True},
+        )
+        self.assertEqual("approved", approved.json()["decision"])
+
+        cast(FakeRunner, self.harness.runner)._job_seconds = 1.0
+        submitted = await self.client.post(
+            f"/v1/projects/{project_id}/takes/{source['id']}/iterations/jobs",
+            headers=headers,
+            json={**exact, "approval_id": approval_id},
+        )
+        self.assertEqual(202, submitted.status_code, submitted.text)
+        cancelled = await self.client.delete(
+            f"/v1/gpu/jobs/{submitted.json()['id']}",
+            headers=headers,
+        )
+        self.assertIn(cancelled.json()["state"], {"queued", "running", "cancelled"})
+        for _ in range(300):
+            cancelled_state = self.harness.store.get(submitted.json()["id"]).state.value
+            if cancelled_state == "cancelled":
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual("cancelled", cancelled_state)
+        cast(FakeRunner, self.harness.runner)._job_seconds = 0.01
+        retried = await self.client.post(
+            f"/v1/gpu/jobs/{submitted.json()['id']}/retry",
+            headers=headers,
+        )
+        self.assertEqual(202, retried.status_code, retried.text)
+        for _ in range(300):
+            retry_state = self.harness.store.get(retried.json()["id"]).state.value
+            if retry_state in {"succeeded", "failed", "dead_lettered"}:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual("succeeded", retry_state)
+
+        all_takes: list[dict[str, object]] = []
+        cursor: str | None = None
+        while True:
+            suffix = f"&cursor={cursor}" if cursor is not None else ""
+            page = await self.client.get(
+                f"/v1/projects/{project_id}/takes?limit=2{suffix}",
+                headers=headers,
+            )
+            all_takes.extend(page.json()["items"])
+            cursor = page.json()["next_cursor"]
+            if cursor is None:
+                break
+        derived = next(item for item in all_takes if item["parent_take_id"] == source["id"])
+        self.assertEqual(source["id"], derived["root_take_id"])
+        self.assertEqual(1, derived["lineage_depth"])
+        self.assertEqual("regenerate_section", derived["requested_operation"])
+        self.assertEqual("repaint", derived["executed_operation"])
+        source_after = await self.client.get(
+            f"/v1/artifacts/{source['audio_artifact']['id']}",
+            headers=headers,
+        )
+        self.assertEqual(source_audio.content, source_after.content)
+        context = await self.client.get(
+            f"/v1/projects/{project_id}/takes/{source['id']}/edit-context",
+            headers=headers,
+        )
+        self.assertEqual(200, context.status_code, context.text)
+        self.assertEqual(120, len(context.json()["waveform_peaks"]))
+        self.assertIn("repaint", context.json()["supported_operations"])
+        self.assertTrue(context.json()["local_edit_available"])
+        self.assertGreater(len(context.json()["timeline"]["sections"]), 1)
+
+        for item in (source, derived):
+            manifest = await self.client.get(
+                f"/v1/projects/{project_id}/takes/{item['id']}/export?format=manifest",
+                headers=headers,
+            )
+            self.assertEqual(200, manifest.status_code, manifest.text)
+            self.assertEqual(
+                hashlib.sha256(manifest.content).hexdigest(),
+                manifest.headers["X-Export-SHA256"],
+            )
+            self.assertNotIn(str(self.root), manifest.text)
+        wav_export = await self.client.get(
+            f"/v1/projects/{project_id}/takes/{source['id']}/export?format=wav",
+            headers=headers,
+        )
+        self.assertEqual(source_audio.content, wav_export.content)
+        for format_name, media_type in (("flac", "audio/flac"), ("mp3", "audio/mpeg")):
+            exported = await self.client.get(
+                f"/v1/projects/{project_id}/takes/{derived['id']}/export?format={format_name}",
+                headers=headers,
+            )
+            self.assertEqual(200, exported.status_code, exported.text)
+            self.assertEqual(media_type, exported.headers["Content-Type"])
+            self.assertEqual(
+                hashlib.sha256(exported.content).hexdigest(),
+                exported.headers["X-Export-SHA256"],
+            )
+        unavailable_alignment = await self.client.get(
+            f"/v1/projects/{project_id}/takes/{source['id']}/export?format=lrc",
+            headers=headers,
+        )
+        self.assertEqual(409, unavailable_alignment.status_code, unavailable_alignment.text)
+        self.assertEqual("alignment_unavailable", unavailable_alignment.json()["error"]["code"])
+        hidden = await self.client.post(
+            f"/v1/projects/{project_id}/takes/{source['id']}/iterations/review",
+            headers=self._headers("bob"),
+            json=review_body,
+        )
+        self.assertEqual(404, hidden.status_code, hidden.text)
+
     async def test_cross_tenant_job_access_matches_missing_job(self) -> None:
         created = await self._submit("alice", idempotency_key="alice-one")
         self.assertEqual(202, created.status_code, created.text)

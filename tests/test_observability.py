@@ -25,6 +25,9 @@ class ServiceObservabilityTests(unittest.TestCase):
             "/v1/projects/import": "project_import",
             "/v1/projects/prj_private/chat/events": "project_chat",
             "/v1/projects/prj_private/takes": "project_takes",
+            "/v1/projects/prj_private/takes/take_private/edit-context": "project_take",
+            "/v1/projects/prj_private/takes/take_private/export": "project_take",
+            "/v1/projects/prj_private/takes/take_private/iterations/jobs": "project_take",
             "/v1/projects/prj_private/generation/approvals/apv_private/decision": (
                 "project_generation"
             ),

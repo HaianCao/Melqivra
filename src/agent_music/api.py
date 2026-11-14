@@ -32,6 +32,28 @@ from agent_music.approval_repository import (
 )
 from agent_music.approval_repository_factory import build_approval_repository
 from agent_music.artifact_service import ArtifactReader
+from agent_music.audio_iteration import (
+    AudioEditOperation,
+    AudioIterationError,
+    AudioSelection,
+    audio_edit_approval_action,
+    audio_edit_request_checksum,
+    edit_request_from_json,
+    edit_request_to_json,
+)
+from agent_music.audio_iteration_service import (
+    AudioIterationCandidate,
+    AudioIterationSubmissionService,
+    build_audio_iteration_candidate,
+)
+from agent_music.audio_workspace import (
+    AudioExportError,
+    build_audio_timeline,
+    export_checksum,
+    render_alignment_export,
+    transcode_audio,
+    waveform_peaks,
+)
 from agent_music.authentication import (
     AuthenticationError,
     Authenticator,
@@ -44,6 +66,9 @@ from agent_music.backend_routing import (
     FAKE_BACKEND_POLICY,
     BackendPolicy,
 )
+from agent_music.backends.ace_step import ACE_STEP_INSTRUMENTAL_DESCRIPTOR
+from agent_music.backends.fake_studio import FAKE_STUDIO_DESCRIPTOR
+from agent_music.backends.heartmula import HEARTMULA_DESCRIPTOR
 from agent_music.chat_repository import (
     ActiveChatTurnError,
     ChatConversation,
@@ -56,7 +81,12 @@ from agent_music.chat_repository import (
 from agent_music.chat_repository_factory import build_chat_repository
 from agent_music.chat_service import ChatExecutor, ChatService
 from agent_music.config import HarnessSettings
-from agent_music.creative import CreativePlanningError, pin_accepted_contract
+from agent_music.creative import (
+    CreativePlanningError,
+    blueprint_from_json,
+    lyrics_from_json,
+    pin_accepted_contract,
+)
 from agent_music.domain import (
     ArtifactId,
     DocumentType,
@@ -112,6 +142,7 @@ from agent_music.rate_limit import (
 )
 from agent_music.rate_limit_factory import build_rate_limiter
 from agent_music.scheduler import GpuHarness
+from agent_music.take_library import TakeLibraryEntry, takes_from_job
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _EVENT_CURSOR = re.compile(r"^(?:0|[1-9][0-9]{0,18})$")
@@ -236,6 +267,11 @@ class ProjectTakeResponse(BaseModel):
     batch_id: str
     plan_revision_id: str
     seed: int | None
+    parent_take_id: str | None
+    root_take_id: str
+    lineage_depth: int
+    requested_operation: str
+    executed_operation: str
     audio_artifact: TakeArtifactResponse
     manifest_artifact: TakeArtifactResponse
     manifest: dict[str, Any]
@@ -267,6 +303,75 @@ class SubmitGenerationRequest(GenerationCandidateRequest):
     """Submit one exact approved candidate through the durable queue."""
 
     approval_id: str = Field(min_length=3, max_length=128)
+
+
+class IterationReviewRequest(BaseModel):
+    """Compile a capability-aware focused edit from one immutable source take."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requested_operation: str = Field(min_length=1, max_length=64)
+    start_seconds: float = Field(ge=0)
+    end_seconds: float = Field(gt=0)
+    section_id: str | None = Field(default=None, min_length=3, max_length=128)
+    instruction: str = Field(min_length=1, max_length=2000)
+    seed: int = Field(default=0, ge=0, le=2_147_483_647)
+    reference_take_id: str | None = Field(default=None, min_length=3, max_length=128)
+
+
+class IterationCandidateRequest(IterationReviewRequest):
+    """Identify the exact server-compiled iteration candidate."""
+
+    request_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DecideIterationApprovalRequest(IterationCandidateRequest):
+    """Commit one explicit decision for an exact focused edit."""
+
+    approved: bool
+
+
+class SubmitIterationRequest(IterationCandidateRequest):
+    """Submit one exact approved focused edit through the durable queue."""
+
+    approval_id: str = Field(min_length=3, max_length=128)
+
+
+class IterationPlanResponse(BaseModel):
+    """Capability negotiation and explicit fallback disclosure."""
+
+    requested_operation: str
+    executed_operation: str | None
+    execution_mode: str
+    supported_operations: list[str]
+    explanation: str
+
+
+class IterationCandidateResponse(BaseModel):
+    """Exact local edit request, or an explicit full-generation requirement."""
+
+    source_take_id: str
+    backend_id: str
+    backend_revision: str
+    model_ids: list[str]
+    license_ids: list[str]
+    plan: IterationPlanResponse
+    request_checksum: str | None
+    request: dict[str, Any] | None
+    approval: ApprovalResponse | None
+
+
+class TakeEditContextResponse(BaseModel):
+    """Waveform, source-revision timeline, and exact backend capabilities."""
+
+    take: ProjectTakeResponse
+    waveform_peaks: list[float]
+    timeline: dict[str, Any]
+    backend_id: str
+    backend_revision: str
+    supported_operations: list[str]
+    local_edit_available: bool
+    fallback_message: str
 
 
 class ErrorDetail(BaseModel):
@@ -771,6 +876,67 @@ def _serialize_generation_candidate(
     )
 
 
+def _serialize_iteration_candidate(
+    candidate: AudioIterationCandidate,
+    *,
+    source_take_id: str,
+    approval: ApprovalRequest | None,
+) -> IterationCandidateResponse:
+    return IterationCandidateResponse(
+        source_take_id=source_take_id,
+        backend_id=candidate.backend.backend_id,
+        backend_revision=candidate.backend.source_revision,
+        model_ids=list(candidate.backend.model_ids),
+        license_ids=list(candidate.backend.license_ids),
+        plan=IterationPlanResponse(
+            requested_operation=candidate.plan.requested_operation.value,
+            executed_operation=(
+                candidate.plan.executed_operation.value
+                if candidate.plan.executed_operation is not None
+                else None
+            ),
+            execution_mode=candidate.plan.execution_mode.value,
+            supported_operations=[item.value for item in candidate.plan.supported_operations],
+            explanation=candidate.plan.explanation,
+        ),
+        request_checksum=candidate.request_checksum,
+        request=(
+            cast(dict[str, Any], edit_request_to_json(candidate.request))
+            if candidate.request is not None
+            else None
+        ),
+        approval=_serialize_approval(approval) if approval is not None else None,
+    )
+
+
+def _serialize_take(take: TakeLibraryEntry) -> ProjectTakeResponse:
+    return ProjectTakeResponse(
+        id=str(take.id),
+        source_job_id=take.source_job_id,
+        batch_id=take.batch_id,
+        plan_revision_id=str(take.plan_revision_id),
+        seed=take.seed,
+        parent_take_id=str(take.parent_take_id) if take.parent_take_id is not None else None,
+        root_take_id=str(take.root_take_id),
+        lineage_depth=take.lineage_depth,
+        requested_operation=take.requested_operation,
+        executed_operation=take.executed_operation,
+        audio_artifact=TakeArtifactResponse(
+            id=str(take.audio_artifact.id),
+            media_type=take.audio_artifact.media_type,
+            size_bytes=take.audio_artifact.size_bytes,
+            sha256=take.audio_artifact.sha256,
+        ),
+        manifest_artifact=TakeArtifactResponse(
+            id=str(take.manifest_artifact.id),
+            media_type=take.manifest_artifact.media_type,
+            size_bytes=take.manifest_artifact.size_bytes,
+            sha256=take.manifest_artifact.sha256,
+        ),
+        manifest=cast(dict[str, Any], take.manifest),
+    )
+
+
 def create_app(
     settings: HarnessSettings | None = None,
     harness: GpuHarness | None = None,
@@ -1186,6 +1352,209 @@ def create_app(
             "unsupported_generation_backend",
             "The selected backend cannot execute the accepted generation contract",
         )
+
+    def get_artifact_reader() -> ArtifactReader:
+        if resolved_artifact_reader is None:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "artifact_service_unavailable",
+                "Artifact service is temporarily unavailable",
+            )
+        return resolved_artifact_reader
+
+    def all_jobs_for_user(user_id: UserId) -> tuple[GpuJob, ...]:
+        items: list[GpuJob] = []
+        cursor: str | None = None
+        while True:
+            page = resolved_harness.store.list_for_user(
+                user_id=str(user_id),
+                limit=resolved_settings.api_max_page_size,
+                cursor=cursor,
+            )
+            items.extend(page.items)
+            if page.next_cursor is None:
+                return tuple(items)
+            cursor = page.next_cursor
+
+    async def get_project_take(
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        take_id: str,
+    ) -> TakeLibraryEntry:
+        repository = resolved_project_repository
+        if repository is None:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "project_service_unavailable",
+                "Project service is temporarily unavailable",
+            )
+        try:
+            validate_identifier(take_id)
+            await asyncio.to_thread(
+                repository.get_project,
+                owner_id=owner_id,
+                project_id=project_id,
+            )
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "take_not_found",
+                "Take not found",
+            ) from None
+        jobs = await asyncio.to_thread(all_jobs_for_user, owner_id)
+        try:
+            for job in jobs:
+                for take in takes_from_job(job, project_id=project_id):
+                    if str(take.id) == take_id:
+                        return take
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "take_library_corrupt",
+                "A completed take result is unavailable or invalid",
+            ) from error
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            "take_not_found",
+            "Take not found",
+        )
+
+    async def timeline_for_take(
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        take: TakeLibraryEntry,
+    ) -> JsonObject:
+        repository = resolved_project_repository
+        if repository is None:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "project_service_unavailable",
+                "Project service is temporarily unavailable",
+            )
+        blueprint = None
+        lyrics = None
+        try:
+            for revision_id in take.source_snapshot().source_revision_ids:
+                revision = await asyncio.to_thread(
+                    repository.get_revision,
+                    owner_id=owner_id,
+                    project_id=project_id,
+                    revision_id=revision_id,
+                )
+                payload = repository.revision_payload(revision)
+                if revision.document_type is DocumentType.BLUEPRINT:
+                    blueprint = blueprint_from_json(payload)
+                elif revision.document_type is DocumentType.LYRICS:
+                    lyrics = lyrics_from_json(payload)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "take_timeline_unavailable",
+                "The source revision timeline is unavailable",
+            ) from error
+        if blueprint is None:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "take_timeline_unavailable",
+                "The source take has no pinned blueprint timeline",
+            )
+        return build_audio_timeline(
+            blueprint,
+            lyrics,
+            duration_seconds=take.source_snapshot().duration_seconds,
+        )
+
+    async def build_iteration_candidate_for_request(
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        source_take_id: str,
+        body: IterationReviewRequest,
+    ) -> AudioIterationCandidate:
+        source = await get_project_take(
+            owner_id=owner_id,
+            project_id=project_id,
+            take_id=source_take_id,
+        )
+        reference = (
+            await get_project_take(
+                owner_id=owner_id,
+                project_id=project_id,
+                take_id=body.reference_take_id,
+            )
+            if body.reference_take_id is not None
+            else None
+        )
+        backend_id = source.manifest.get("backend")
+        backend_revision = source.manifest.get("backend_revision")
+        descriptors = (
+            HEARTMULA_DESCRIPTOR,
+            ACE_STEP_INSTRUMENTAL_DESCRIPTOR,
+            FAKE_STUDIO_DESCRIPTOR,
+        )
+        descriptor = next(
+            (
+                item
+                for item in descriptors
+                if item.backend_id == backend_id and item.source_revision == backend_revision
+            ),
+            None,
+        )
+        if descriptor is None:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "iteration_backend_unavailable",
+                "The source take backend pin is unavailable for capability review",
+            )
+        try:
+            operation = AudioEditOperation(body.requested_operation)
+            selection = AudioSelection(
+                body.start_seconds,
+                body.end_seconds,
+                body.section_id,
+            )
+            selection.validate(
+                source_duration_seconds=source.source_snapshot().duration_seconds,
+                operation=operation,
+            )
+            return build_audio_iteration_candidate(
+                source=source.source_snapshot(),
+                requested_operation=operation,
+                selection=selection,
+                instruction=body.instruction,
+                descriptor=descriptor,
+                seed=body.seed,
+                reference=reference.source_snapshot() if reference is not None else None,
+            )
+        except (AudioIterationError, TypeError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_iteration_request",
+                str(error),
+            ) from error
+
+    async def select_iteration_candidate(
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        source_take_id: str,
+        body: IterationCandidateRequest,
+    ) -> AudioIterationCandidate:
+        candidate = await build_iteration_candidate_for_request(
+            owner_id=owner_id,
+            project_id=project_id,
+            source_take_id=source_take_id,
+            body=body,
+        )
+        if candidate.request_checksum != body.request_checksum:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "iteration_contract_stale",
+                "The source take or focused edit changed; review it again",
+            )
+        return candidate
 
     PrincipalDependency = Annotated[Principal, Depends(get_principal)]
 
@@ -2114,7 +2483,10 @@ def create_app(
         items: list[ProjectTakeResponse] = []
         try:
             for job in page.items:
-                items.extend(_project_takes_from_job(job, project_id=resolved_project_id))
+                items.extend(
+                    _serialize_take(take)
+                    for take in takes_from_job(job, project_id=resolved_project_id)
+                )
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2122,6 +2494,402 @@ def create_app(
                 "A completed generation result is unavailable or invalid",
             ) from error
         return TakePageResponse(items=items, next_cursor=page.next_cursor)
+
+    @app.get(
+        "/v1/projects/{project_id}/takes/{take_id}/edit-context",
+        response_model=TakeEditContextResponse,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
+        },
+    )
+    async def take_edit_context(
+        project_id: str,
+        take_id: str,
+        principal: PrincipalDependency,
+    ) -> TakeEditContextResponse:
+        resolved_project_id = ProjectId(project_id)
+        take = await get_project_take(
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            take_id=take_id,
+        )
+        try:
+            download = await asyncio.to_thread(
+                get_artifact_reader().read_for_owner,
+                owner_id=principal.user_id,
+                artifact_id=take.audio_artifact.id,
+            )
+            peaks = await asyncio.to_thread(waveform_peaks, download.content)
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "take_not_found",
+                "Take not found",
+            ) from None
+        except Exception as error:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "artifact_unavailable",
+                "Take audio is temporarily unavailable",
+            ) from error
+        timeline = await timeline_for_take(
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            take=take,
+        )
+        backend_id = take.manifest.get("backend")
+        backend_revision = take.manifest.get("backend_revision")
+        descriptor = next(
+            (
+                item
+                for item in (
+                    HEARTMULA_DESCRIPTOR,
+                    ACE_STEP_INSTRUMENTAL_DESCRIPTOR,
+                    FAKE_STUDIO_DESCRIPTOR,
+                )
+                if item.backend_id == backend_id and item.source_revision == backend_revision
+            ),
+            None,
+        )
+        operations: list[str] = (
+            [
+                operation.value
+                for operation in AudioEditOperation
+                if descriptor is not None and operation.value in descriptor.operations
+            ]
+            if descriptor is not None
+            else []
+        )
+        return TakeEditContextResponse(
+            take=_serialize_take(take),
+            waveform_peaks=list(peaks),
+            timeline=cast(dict[str, Any], timeline),
+            backend_id=str(backend_id or "unavailable"),
+            backend_revision=str(backend_revision or "unavailable"),
+            supported_operations=operations,
+            local_edit_available=bool(operations),
+            fallback_message=(
+                "Focused local editing is available for the declared operations."
+                if operations
+                else (
+                    "This backend has no verified local editing capability. Use Generate to "
+                    "review a separate whole-song contract; Melqivra will not fall back silently."
+                )
+            ),
+        )
+
+    @app.get(
+        "/v1/projects/{project_id}/takes/{take_id}/export",
+        responses={
+            400: {"model": ErrorResponse},
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
+        },
+    )
+    async def export_take(
+        project_id: str,
+        take_id: str,
+        principal: PrincipalDependency,
+        format_name: Annotated[str, Query(alias="format", max_length=16)] = "wav",
+    ) -> Response:
+        format_name = format_name.casefold()
+        if format_name not in {"wav", "flac", "mp3", "manifest", "lrc", "vtt"}:
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "unsupported_export_format",
+                "Export format must be wav, flac, mp3, manifest, lrc, or vtt",
+            )
+        resolved_project_id = ProjectId(project_id)
+        take = await get_project_take(
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            take_id=take_id,
+        )
+        extension = format_name
+        if format_name == "manifest":
+            content = (
+                json.dumps(
+                    take.manifest,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n"
+            ).encode("utf-8")
+            media_type = "application/json"
+            extension = "json"
+        elif format_name in {"lrc", "vtt"}:
+            timeline = await timeline_for_take(
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+                take=take,
+            )
+            try:
+                content = render_alignment_export(timeline, format_name=format_name)
+            except AudioExportError as error:
+                raise ApiError(
+                    status.HTTP_409_CONFLICT,
+                    "alignment_unavailable",
+                    str(error),
+                    details={"threshold": 0.92},
+                ) from error
+            media_type = "application/x-subrip" if format_name == "lrc" else "text/vtt"
+        else:
+            try:
+                download = await asyncio.to_thread(
+                    get_artifact_reader().read_for_owner,
+                    owner_id=principal.user_id,
+                    artifact_id=take.audio_artifact.id,
+                )
+                content, media_type = await asyncio.to_thread(
+                    transcode_audio,
+                    download.content,
+                    format_name=format_name,
+                    provenance={
+                        "project_id": project_id,
+                        "take_id": take_id,
+                        "manifest_artifact_id": str(take.manifest_artifact.id),
+                        "source_sha256": take.audio_artifact.sha256,
+                    },
+                )
+            except (KeyError, ValueError):
+                raise ApiError(
+                    status.HTTP_404_NOT_FOUND,
+                    "take_not_found",
+                    "Take not found",
+                ) from None
+            except AudioExportError as error:
+                raise ApiError(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "export_unavailable",
+                    str(error),
+                ) from error
+        checksum = export_checksum(content)
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, no-store",
+                "Content-Disposition": f'attachment; filename="{take_id}.{extension}"',
+                "X-Export-SHA256": checksum,
+                "X-Provenance-Manifest-ID": str(take.manifest_artifact.id),
+            },
+        )
+
+    @app.post(
+        "/v1/projects/{project_id}/takes/{take_id}/iterations/review",
+        response_model=IterationCandidateResponse,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def review_audio_iteration(
+        project_id: str,
+        take_id: str,
+        body: IterationReviewRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> IterationCandidateResponse:
+        candidate = await build_iteration_candidate_for_request(
+            owner_id=principal.user_id,
+            project_id=ProjectId(project_id),
+            source_take_id=take_id,
+            body=body,
+        )
+        approval = None
+        if candidate.request_checksum is not None:
+            approval = await asyncio.to_thread(
+                get_approval_repository(request).latest_for_action,
+                user_id=principal.user_id,
+                project_id=ProjectId(project_id),
+                action=audio_edit_approval_action(candidate.request_checksum),
+                risk=RiskClass.GPU,
+            )
+        return _serialize_iteration_candidate(
+            candidate,
+            source_take_id=take_id,
+            approval=approval,
+        )
+
+    @app.post(
+        "/v1/projects/{project_id}/takes/{take_id}/iterations/approvals",
+        response_model=ApprovalResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def propose_iteration_approval(
+        project_id: str,
+        take_id: str,
+        body: IterationCandidateRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ApprovalResponse:
+        candidate = await select_iteration_candidate(
+            owner_id=principal.user_id,
+            project_id=ProjectId(project_id),
+            source_take_id=take_id,
+            body=body,
+        )
+        if candidate.request is None:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "whole_song_generation_required",
+                candidate.plan.explanation,
+            )
+        service = AudioIterationSubmissionService(
+            get_approval_repository(request),
+            get_harness(request),
+            get_artifact_reader(),
+            resolved_settings.transfer_root,
+        )
+        try:
+            approval = await asyncio.to_thread(
+                service.propose_approval,
+                user_id=principal.user_id,
+                candidate=candidate,
+            )
+        except ToolPolicyError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "iteration_approval_invalid",
+                str(error),
+            ) from error
+        return _serialize_approval(approval)
+
+    @app.post(
+        "/v1/projects/{project_id}/takes/{take_id}/iterations/approvals/{approval_id}/decision",
+        response_model=ApprovalResponse,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def decide_iteration_approval(
+        project_id: str,
+        take_id: str,
+        approval_id: str,
+        body: DecideIterationApprovalRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ApprovalResponse:
+        candidate = await select_iteration_candidate(
+            owner_id=principal.user_id,
+            project_id=ProjectId(project_id),
+            source_take_id=take_id,
+            body=body,
+        )
+        if candidate.request_checksum is None:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "whole_song_generation_required",
+                candidate.plan.explanation,
+            )
+        approvals = get_approval_repository(request)
+        try:
+            current = await asyncio.to_thread(
+                approvals.get_for_user,
+                approval_id=approval_id,
+                user_id=principal.user_id,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "approval_not_found",
+                "Approval not found",
+            ) from None
+        if (
+            current.project_id != ProjectId(project_id)
+            or current.action != audio_edit_approval_action(candidate.request_checksum)
+            or current.risk is not RiskClass.GPU
+        ):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "approval_not_found",
+                "Approval not found",
+            )
+        try:
+            decided = await asyncio.to_thread(
+                approvals.decide,
+                approval_id=approval_id,
+                user_id=principal.user_id,
+                approved=body.approved,
+                actor=principal.subject,
+            )
+        except ValueError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "approval_final",
+                "Approval is already decided",
+            ) from error
+        return _serialize_approval(decided)
+
+    @app.post(
+        "/v1/projects/{project_id}/takes/{take_id}/iterations/jobs",
+        response_model=JobResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+            429: {"model": ErrorResponse},
+        },
+    )
+    async def submit_iteration_job(
+        project_id: str,
+        take_id: str,
+        body: SubmitIterationRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> JobResponse:
+        candidate = await select_iteration_candidate(
+            owner_id=principal.user_id,
+            project_id=ProjectId(project_id),
+            source_take_id=take_id,
+            body=body,
+        )
+        service = AudioIterationSubmissionService(
+            get_approval_repository(request),
+            get_harness(request),
+            get_artifact_reader(),
+            resolved_settings.transfer_root,
+        )
+        try:
+            job = service.submit(
+                user_id=principal.user_id,
+                candidate=candidate,
+                approval_id=body.approval_id,
+                idempotency_key=f"iteration:{body.approval_id}",
+                max_active_jobs=resolved_settings.api_max_active_jobs_per_user,
+            )
+        except ToolPolicyError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "iteration_approval_required",
+                str(error),
+            ) from error
+        except UserJobQuotaExceededError as error:
+            raise ApiError(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "active_job_quota_exceeded",
+                "Active GPU job quota exceeded",
+            ) from error
+        return _serialize_job(get_harness(request), job)
 
     @app.get(
         "/v1/operations/metrics",
@@ -2179,11 +2947,11 @@ def create_app(
         principal: PrincipalDependency,
     ) -> JobResponse:
         active = get_harness(request)
-        if body.kind == "music.generate":
+        if body.kind in {"music.generate", "music.iterate"}:
             raise ApiError(
                 status.HTTP_403_FORBIDDEN,
                 "generation_approval_required",
-                "Music generation must use the exact project approval workflow",
+                "Music generation and iteration must use an exact project approval workflow",
             )
         payload_bytes = len(
             json.dumps(
@@ -2520,6 +3288,80 @@ def create_app(
                 "job_not_found",
                 "Job not found",
             ) from None
+        if source.kind == "music.iterate":
+            if source.state not in {
+                JobState.FAILED,
+                JobState.CANCELLED,
+                JobState.DEAD_LETTERED,
+            }:
+                raise ApiError(
+                    status.HTTP_409_CONFLICT,
+                    "job_not_retryable",
+                    "Only failed, cancelled, or dead-lettered jobs can be retried",
+                )
+            try:
+                raw_iteration = source.payload.get("iteration_request")
+                approval_id = source.payload.get("approval_id")
+                stored_checksum = source.payload.get("iteration_request_checksum")
+                if not isinstance(raw_iteration, dict) or not isinstance(approval_id, str):
+                    raise AudioIterationError("Iteration request is unavailable")
+                iteration = edit_request_from_json(cast(JsonObject, raw_iteration))
+                exact_checksum = audio_edit_request_checksum(iteration)
+                if stored_checksum != exact_checksum:
+                    raise AudioIterationError("Iteration approval binding is invalid")
+                descriptor = next(
+                    item
+                    for item in (
+                        HEARTMULA_DESCRIPTOR,
+                        ACE_STEP_INSTRUMENTAL_DESCRIPTOR,
+                        FAKE_STUDIO_DESCRIPTOR,
+                    )
+                    if item.backend_id == iteration.backend_id
+                    and item.source_revision == iteration.backend_revision
+                )
+                candidate = build_audio_iteration_candidate(
+                    source=iteration.source,
+                    requested_operation=iteration.requested_operation,
+                    selection=iteration.selection,
+                    instruction=iteration.instruction,
+                    descriptor=descriptor,
+                    seed=iteration.seed,
+                    reference=iteration.reference,
+                )
+                if candidate.request_checksum != exact_checksum:
+                    raise AudioIterationError("Iteration request changed before retry")
+                retried = AudioIterationSubmissionService(
+                    get_approval_repository(request),
+                    active,
+                    get_artifact_reader(),
+                    resolved_settings.transfer_root,
+                ).submit(
+                    user_id=principal.user_id,
+                    candidate=candidate,
+                    approval_id=approval_id,
+                    idempotency_key=f"retry:{source.id}",
+                    max_active_jobs=resolved_settings.api_max_active_jobs_per_user,
+                )
+            except (
+                ApprovalPolicyError,
+                AudioIterationError,
+                StopIteration,
+                ToolPolicyError,
+                TypeError,
+                ValueError,
+            ) as error:
+                raise ApiError(
+                    status.HTTP_409_CONFLICT,
+                    "iteration_approval_required",
+                    "The original exact iteration approval is unavailable",
+                ) from error
+            except UserJobQuotaExceededError as error:
+                raise ApiError(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    "active_job_quota_exceeded",
+                    "Active GPU job quota exceeded",
+                ) from error
+            return _serialize_job(active, retried)
         if source.kind != "music.generate":
             raise ApiError(
                 status.HTTP_403_FORBIDDEN,
@@ -2694,86 +3536,6 @@ def _parse_chat_event_cursor(value: str | None) -> int:
             "Chat event cursor is invalid",
         )
     return sequence
-
-
-def _project_takes_from_job(
-    job: GpuJob,
-    *,
-    project_id: ProjectId,
-) -> list[ProjectTakeResponse]:
-    if job.kind != "music.generate" or job.state is not JobState.SUCCEEDED:
-        return []
-    request_payload = _required_mapping(job.payload, "generation_request")
-    if _required_text(request_payload, "project_id") != str(project_id):
-        return []
-    result = _required_mapping(job.result, "generation")
-    batch_id = _required_text(result, "batch_id")
-    raw_takes = result.get("takes")
-    if not isinstance(raw_takes, list):
-        raise TypeError("Generation takes must be a list")
-    takes: list[ProjectTakeResponse] = []
-    for raw_take in raw_takes:
-        if not isinstance(raw_take, dict):
-            raise TypeError("Generation take must be an object")
-        take = _required_mapping(raw_take, "take")
-        audio = _required_mapping(raw_take, "audio_artifact")
-        manifest_artifact = _required_mapping(raw_take, "manifest_artifact")
-        manifest = _required_mapping(raw_take, "manifest")
-        if _required_text(manifest, "project_id") != str(project_id):
-            raise ValueError("Generation manifest project binding is invalid")
-        takes.append(
-            ProjectTakeResponse(
-                id=_required_text(take, "id"),
-                source_job_id=job.id,
-                batch_id=batch_id,
-                plan_revision_id=_required_text(take, "plan_revision_id"),
-                seed=_optional_integer(take, "seed"),
-                audio_artifact=_take_artifact_response(audio),
-                manifest_artifact=_take_artifact_response(manifest_artifact),
-                manifest=manifest,
-            )
-        )
-    return takes
-
-
-def _take_artifact_response(payload: dict[str, Any]) -> TakeArtifactResponse:
-    size_bytes = payload.get("size_bytes")
-    if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes < 1:
-        raise TypeError("Artifact size is invalid")
-    return TakeArtifactResponse(
-        id=_required_text(payload, "id"),
-        media_type=_required_text(payload, "media_type"),
-        size_bytes=size_bytes,
-        sha256=_required_text(payload, "sha256"),
-    )
-
-
-def _required_mapping(
-    payload: dict[str, Any] | None,
-    name: str,
-) -> dict[str, Any]:
-    if payload is None:
-        raise KeyError(name)
-    value = payload.get(name)
-    if not isinstance(value, dict):
-        raise TypeError(f"{name} must be an object")
-    return cast(dict[str, Any], value)
-
-
-def _required_text(payload: dict[str, Any], name: str) -> str:
-    value = payload.get(name)
-    if not isinstance(value, str) or not value:
-        raise TypeError(f"{name} must be a non-empty string")
-    return value
-
-
-def _optional_integer(payload: dict[str, Any], name: str) -> int | None:
-    value = payload.get(name)
-    if value is None:
-        return None
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise TypeError(f"{name} must be an integer or null")
-    return value
 
 
 def _serialize_sse_event(event: JobEvent) -> str:
