@@ -14,6 +14,10 @@ from agent_music.postgres_project_repository import PostgresProjectRepository
 from agent_music.project_repository import (
     CorruptRevisionError,
     InvalidProjectCursorError,
+    ProjectImport,
+    ProjectImportConflictError,
+    ProjectImportRevision,
+    ProjectImportSelection,
     RevisionConflictError,
 )
 
@@ -255,6 +259,74 @@ class PostgresProjectRepositoryTests(unittest.TestCase):
                 owner_id=self.alice,
                 project_id=self.project.id,
                 revision_id=revision.id,
+            )
+
+    def test_atomic_project_import_matches_sqlite_and_rolls_back_conflicts(self) -> None:
+        imported = ProjectImport(
+            project_id=ProjectId("prj_pg_imported"),
+            title="Imported",
+            created_at=10.0,
+            revisions=(
+                ProjectImportRevision(
+                    id=RevisionId("rev_pg_imported"),
+                    document_type=DocumentType.BRIEF,
+                    parent_revision_id=None,
+                    payload={"concept": "portable"},
+                    actor="user",
+                    reason="archive",
+                    created_at=11.0,
+                ),
+            ),
+            selections=(
+                ProjectImportSelection(
+                    document_type=DocumentType.BRIEF,
+                    working_revision_id=RevisionId("rev_pg_imported"),
+                    accepted_revision_id=RevisionId("rev_pg_imported"),
+                ),
+            ),
+        )
+        project = self.repository.import_project(owner_id=self.alice, project=imported)
+        self.assertEqual(imported.project_id, project.id)
+        self.assertEqual(
+            imported.revisions[0].payload,
+            self.repository.revision_payload(
+                self.repository.get_revision(
+                    owner_id=self.alice,
+                    project_id=project.id,
+                    revision_id=imported.revisions[0].id,
+                )
+            ),
+        )
+
+        collision = ProjectImport(
+            project_id=ProjectId("prj_pg_import_rollback"),
+            title="Rollback",
+            created_at=12.0,
+            revisions=(
+                ProjectImportRevision(
+                    id=RevisionId("rev_pg_imported"),
+                    document_type=DocumentType.BRIEF,
+                    parent_revision_id=None,
+                    payload={"concept": "collision"},
+                    actor="user",
+                    reason="archive",
+                    created_at=13.0,
+                ),
+            ),
+            selections=(
+                ProjectImportSelection(
+                    document_type=DocumentType.BRIEF,
+                    working_revision_id=RevisionId("rev_pg_imported"),
+                    accepted_revision_id=None,
+                ),
+            ),
+        )
+        with self.assertRaises(ProjectImportConflictError):
+            self.repository.import_project(owner_id=self.alice, project=collision)
+        with self.assertRaises(KeyError):
+            self.repository.get_project(
+                owner_id=self.alice,
+                project_id=collision.project_id,
             )
 
 

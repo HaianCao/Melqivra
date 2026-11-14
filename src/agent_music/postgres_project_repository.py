@@ -7,6 +7,7 @@ import time
 from collections.abc import Mapping
 from typing import Any, cast
 
+from psycopg import IntegrityError
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -28,10 +29,13 @@ from agent_music.postgres_migrations import PostgresConnection, PostgresMigrator
 from agent_music.project_repository import (
     CorruptRevisionError,
     InvalidProjectCursorError,
+    ProjectImport,
+    ProjectImportConflictError,
     ProjectPage,
     RevisionConflictError,
     canonical_json,
     content_checksum,
+    validate_project_import,
 )
 
 
@@ -159,6 +163,75 @@ class PostgresProjectRepository:
         page_rows = rows[:limit]
         next_cursor = str(page_rows[-1]["id"]) if len(rows) > limit else None
         return ProjectPage(tuple(self._row_to_project(row) for row in page_rows), next_cursor)
+
+    def import_project(self, *, owner_id: UserId, project: ProjectImport) -> Project:
+        """Commit a validated archive in one PostgreSQL transaction."""
+
+        validate_identifier(str(owner_id))
+        validate_project_import(project)
+        try:
+            with self._pool.connection() as connection, connection.transaction():
+                connection.execute(
+                    """
+                    INSERT INTO projects(id, owner_id, title, created_at)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (
+                        str(project.project_id),
+                        str(owner_id),
+                        project.title.strip(),
+                        project.created_at,
+                    ),
+                )
+                for revision in project.revisions:
+                    payload_json = canonical_json(revision.payload)
+                    connection.execute(
+                        """
+                        INSERT INTO project_revisions(
+                            id, project_id, document_type, parent_revision_id,
+                            payload_json, checksum, actor, reason, created_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            str(revision.id),
+                            str(project.project_id),
+                            revision.document_type.value,
+                            (
+                                str(revision.parent_revision_id)
+                                if revision.parent_revision_id is not None
+                                else None
+                            ),
+                            payload_json,
+                            content_checksum(payload_json),
+                            revision.actor.strip(),
+                            revision.reason.strip(),
+                            revision.created_at,
+                        ),
+                    )
+                for selection in project.selections:
+                    connection.execute(
+                        """
+                        INSERT INTO project_revision_index(
+                            project_id, document_type,
+                            working_revision_id, accepted_revision_id
+                        ) VALUES (%s, %s, %s, %s)
+                        """,
+                        (
+                            str(project.project_id),
+                            selection.document_type.value,
+                            str(selection.working_revision_id),
+                            (
+                                str(selection.accepted_revision_id)
+                                if selection.accepted_revision_id is not None
+                                else None
+                            ),
+                        ),
+                    )
+        except IntegrityError as error:
+            raise ProjectImportConflictError(
+                "Project archive conflicts with stored data"
+            ) from error
+        return self.get_project(owner_id=owner_id, project_id=project.project_id)
 
     def commit_revision(
         self,
