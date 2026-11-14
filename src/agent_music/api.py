@@ -153,6 +153,7 @@ from agent_music.project_documents import (
 )
 from agent_music.project_repository import (
     InvalidProjectCursorError,
+    ProjectBusyError,
     ProjectImportConflictError,
     ProjectRepository,
     RevisionConflictError,
@@ -443,6 +444,14 @@ class SessionResponse(BaseModel):
 
 class CreateProjectRequest(BaseModel):
     """Create one tenant-owned song project."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+
+
+class UpdateProjectRequest(BaseModel):
+    """Rename one active tenant-owned song project."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -959,6 +968,15 @@ def _serialize_project(project: Project) -> ProjectResponse:
         title=project.title,
         created_at=project.created_at,
     )
+
+
+def _job_targets_project(job: GpuJob, project_id: ProjectId) -> bool:
+    expected = str(project_id)
+    for key in ("generation_request", "iteration_request"):
+        request = job.payload.get(key)
+        if isinstance(request, dict) and request.get("project_id") == expected:
+            return True
+    return False
 
 
 def _serialize_project_detail(project: Project, index: ProjectIndex) -> ProjectDetailResponse:
@@ -2595,6 +2613,101 @@ def create_app(
                 "Project not found",
             ) from None
         return _serialize_project_detail(project, index)
+
+    @app.patch(
+        "/v1/projects/{project_id}",
+        response_model=ProjectResponse,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def rename_project(
+        project_id: str,
+        body: UpdateProjectRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ProjectResponse:
+        repository = get_project_repository(request)
+        try:
+            project = await asyncio.to_thread(
+                repository.rename_project,
+                owner_id=principal.user_id,
+                project_id=ProjectId(project_id),
+                title=body.title,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        except ValueError as error:
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_project",
+                "Project title is invalid",
+            ) from error
+        return _serialize_project(project)
+
+    @app.delete(
+        "/v1/projects/{project_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+        },
+    )
+    async def delete_project(
+        project_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> Response:
+        repository = get_project_repository(request)
+        resolved_project_id = ProjectId(project_id)
+        try:
+            await asyncio.to_thread(
+                repository.get_project,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+            )
+        except (KeyError, ValueError):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        jobs = await asyncio.to_thread(all_jobs_for_user, principal.user_id)
+        if any(
+            job.state not in _TERMINAL_JOB_STATES and _job_targets_project(job, resolved_project_id)
+            for job in jobs
+        ):
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "project_busy",
+                "Cancel or finish active project work before deleting this project",
+            )
+        try:
+            await asyncio.to_thread(
+                repository.delete_project,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        except ProjectBusyError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "project_busy",
+                "Stop the active agent response before deleting this project",
+            ) from error
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get(
         "/v1/projects/{project_id}/chat",

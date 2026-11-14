@@ -786,7 +786,10 @@ class SqliteChatRepository:
 
     def _require_owned_project(self, *, owner_id: UserId, project_id: ProjectId) -> None:
         row = self._connection.execute(
-            "SELECT 1 FROM projects WHERE id = ? AND owner_id = ?",
+            """
+            SELECT 1 FROM projects
+            WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+            """,
             (str(project_id), str(owner_id)),
         ).fetchone()
         if row is None:
@@ -800,8 +803,11 @@ class SqliteChatRepository:
     ) -> sqlite3.Row | None:
         row = self._connection.execute(
             """
-            SELECT * FROM chat_conversations
-            WHERE project_id = ? AND owner_id = ?
+            SELECT conversation.*
+            FROM chat_conversations AS conversation
+            JOIN projects AS project ON project.id = conversation.project_id
+            WHERE conversation.project_id = ? AND conversation.owner_id = ?
+              AND project.deleted_at IS NULL
             """,
             (str(project_id), str(owner_id)),
         ).fetchone()

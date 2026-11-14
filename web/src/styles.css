@@ -24,17 +24,23 @@
 }
 
 html {
+  height: 100%;
   min-width: 320px;
   background: var(--canvas);
 }
 
 body {
+  height: 100%;
   min-width: 320px;
-  min-height: 100vh;
+  min-height: 100%;
   margin: 0;
   background:
     radial-gradient(circle at 40% -10%, rgb(233 166 111 / 12%), transparent 30rem),
     var(--canvas);
+}
+
+#root {
+  height: 100%;
 }
 
 button,
@@ -98,7 +104,7 @@ button:disabled {
 }
 
 .studio-app.chat-mode {
-  height: 100dvh;
+  height: 100%;
   min-height: 0;
   overflow: hidden;
   display: grid;
@@ -217,7 +223,11 @@ button:disabled {
 .chat-mode .workspace {
   height: 100%;
   min-height: 0;
+  grid-template-columns: minmax(15rem, 19rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "projects conversation"
+    "player player";
 }
 
 .chat-mode .project-navigation,
@@ -425,11 +435,26 @@ select {
   list-style: none;
 }
 
-.project-list li + li {
+.project-list-item + .project-list-item {
   margin-top: 0.45rem;
 }
 
+.project-list-item {
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 0.8rem;
+}
+
+.project-entry {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 .project-card {
+  min-width: 0;
   width: 100%;
   padding: 0.8rem;
   border-color: transparent;
@@ -455,10 +480,61 @@ select {
 .project-card span {
   margin-bottom: 0.28rem;
   font-weight: 750;
+  overflow-wrap: anywhere;
 }
 
 .project-card small {
   color: var(--muted);
+}
+
+.project-actions {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.project-actions button {
+  padding: 0.38rem 0.48rem;
+  font-size: 0.66rem;
+}
+
+.danger-button {
+  color: #ffd3cd;
+  border-color: rgb(213 100 89 / 55%);
+  background: rgb(113 43 37 / 32%);
+}
+
+.danger-button:hover:not(:disabled) {
+  background: rgb(137 49 42 / 55%);
+}
+
+.project-inline-form,
+.project-delete-confirm {
+  margin: 0.35rem 0.35rem 0.55rem;
+  padding: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--surface);
+}
+
+.project-inline-form label {
+  display: block;
+  margin-bottom: 0.35rem;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 750;
+}
+
+.project-inline-form .button-row,
+.project-delete-confirm .button-row {
+  margin-top: 0.55rem;
+  justify-content: flex-end;
+}
+
+.project-delete-confirm p {
+  margin-bottom: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
 }
 
 .conversation-canvas {
@@ -505,9 +581,10 @@ select {
 
 .chat-scroll {
   min-height: 0;
-  overflow: auto;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
   background:
     linear-gradient(rgb(255 255 255 / 1.2%) 1px, transparent 1px),
     linear-gradient(90deg, rgb(255 255 255 / 1.2%) 1px, transparent 1px);
@@ -521,7 +598,10 @@ select {
 }
 
 .chat-events {
-  width: min(100%, 48rem);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 50rem;
+  min-width: 0;
   margin: 0 auto;
   padding: 1.5rem 1.35rem 2.5rem;
   display: grid;
@@ -530,6 +610,9 @@ select {
 
 .chat-message,
 .chat-card {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--line);
   border-radius: 0.95rem;
   background: rgb(25 24 22 / 94%);
@@ -537,7 +620,8 @@ select {
 }
 
 .chat-message {
-  width: min(88%, 39rem);
+  width: fit-content;
+  max-width: min(88%, 42rem);
   padding: 0.9rem 1rem;
 }
 
@@ -566,16 +650,99 @@ select {
   font-size: 0.7rem;
 }
 
-.chat-message p,
+.chat-plain-text,
 .chat-card > p {
   margin-bottom: 0;
   color: #e5ded4;
   line-height: 1.62;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-markdown {
+  min-width: 0;
+  color: #e5ded4;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.chat-markdown > :first-child {
+  margin-top: 0;
+}
+
+.chat-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-markdown h1,
+.chat-markdown h2,
+.chat-markdown h3,
+.chat-markdown h4 {
+  margin: 1rem 0 0.45rem;
+  font-family: Georgia, "Times New Roman", serif;
+  line-height: 1.25;
+}
+
+.chat-markdown h1 {
+  font-size: 1.35rem;
+}
+
+.chat-markdown h2 {
+  font-size: 1.2rem;
+}
+
+.chat-markdown h3,
+.chat-markdown h4 {
+  font-size: 1.05rem;
+}
+
+.chat-markdown p,
+.chat-markdown ul,
+.chat-markdown ol,
+.chat-markdown blockquote,
+.chat-markdown pre {
+  margin: 0 0 0.75rem;
+}
+
+.chat-markdown ul,
+.chat-markdown ol {
+  padding-left: 1.35rem;
+}
+
+.chat-markdown li + li {
+  margin-top: 0.28rem;
+}
+
+.chat-markdown blockquote {
+  padding-left: 0.8rem;
+  border-left: 0.2rem solid var(--accent);
+  color: var(--muted);
+}
+
+.chat-markdown a {
+  color: #a9cff6;
+  overflow-wrap: anywhere;
+}
+
+.chat-markdown code,
+.chat-card code {
+  overflow-wrap: anywhere;
+  white-space: break-spaces;
+}
+
+.chat-markdown pre {
+  max-width: 100%;
+  padding: 0.75rem;
+  border-radius: 0.65rem;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  background: #0d0c0b;
 }
 
 .chat-card {
-  width: min(94%, 43rem);
+  width: 100%;
+  max-width: 46rem;
   padding: 1rem;
   justify-self: start;
   border-left-width: 0.28rem;
@@ -657,18 +824,25 @@ select {
 }
 
 .event-payload {
+  box-sizing: border-box;
+  width: 100%;
   max-height: 16rem;
+  max-width: 100%;
   margin: 0;
   padding: 0.8rem;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   border-radius: 0.65rem;
   color: #d8d0c6;
   background: #0d0c0b;
   font-size: 0.7rem;
   line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .chat-composer {
+  min-width: 0;
   padding: 0.9rem 1.35rem 1.1rem;
   border-top: 1px solid var(--line);
   background: #151412;
@@ -683,6 +857,8 @@ select {
 }
 
 .chat-composer textarea {
+  min-width: 0;
+  max-width: 100%;
   padding: 0.8rem;
   resize: none;
 }
@@ -694,23 +870,6 @@ select {
 .composer-footer > span {
   color: var(--faint);
   font-size: 0.7rem;
-}
-
-.chat-authority .guardrail {
-  margin-top: 0;
-}
-
-.authority-stats {
-  margin: 1rem 0;
-  padding: 0.9rem;
-  border: 1px solid var(--line);
-  border-radius: 0.8rem;
-  background: var(--surface);
-}
-
-.chat-authority > button {
-  width: 100%;
-  padding: 0.7rem 0.8rem;
 }
 
 .generation-workspace {
@@ -2152,6 +2311,7 @@ code {
   .chat-message,
   .chat-card {
     width: 100%;
+    max-width: 100%;
   }
 
   .composer-footer {

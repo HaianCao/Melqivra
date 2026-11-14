@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import Markdown from "react-markdown";
 
 import { ApiError, studioApi } from "./api";
 import { diffJson } from "./diff";
@@ -90,6 +91,12 @@ function updateStudioUrl(
   window.history.replaceState({}, "", url);
 }
 
+function clearStudioProjectUrl(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("project");
+  window.history.replaceState({}, "", url);
+}
+
 function draftKey(projectId: string, documentType: DocumentType): string {
   return `melqivra:draft:${projectId}:${documentType}`;
 }
@@ -140,18 +147,27 @@ function ProjectNavigation({
   onSelect,
   onCreate,
   onImport,
+  onRename,
+  onDelete,
 }: {
   projects: Project[];
   selectedId: string | null;
   onSelect: (project: Project) => void;
   onCreate: (title: string) => Promise<void>;
   onImport: (archive: File) => Promise<void>;
+  onRename: (project: Project, title: string) => Promise<void>;
+  onDelete: (project: Project) => Promise<void>;
 }) {
   const titleId = useId();
   const archiveId = useId();
   const [title, setTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [renameTitle, setRenameTitle] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -180,6 +196,41 @@ function ProjectNavigation({
       // Retain the selected file so the user can retry after reviewing the error.
     } finally {
       setImporting(false);
+    }
+  }
+
+  function beginRename(project: Project) {
+    setConfirmDeleteId(null);
+    setEditingId(project.id);
+    setRenameTitle(project.title);
+  }
+
+  async function submitRename(event: FormEvent<HTMLFormElement>, project: Project) {
+    event.preventDefault();
+    const normalized = renameTitle.trim();
+    if (normalized.length === 0 || normalized === project.title) return;
+    setRenaming(true);
+    try {
+      await onRename(project, normalized);
+      setEditingId(null);
+      setRenameTitle("");
+    } catch {
+      // The parent announces the safe service error; preserve the proposed title.
+    } finally {
+      setRenaming(false);
+    }
+  }
+
+  async function confirmDelete(project: Project) {
+    setDeleting(true);
+    try {
+      await onDelete(project);
+      setConfirmDeleteId(null);
+      if (editingId === project.id) setEditingId(null);
+    } catch {
+      // The parent announces why deletion was refused; keep confirmation visible.
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -233,24 +284,115 @@ function ProjectNavigation({
         </div>
       ) : (
         <ul className="project-list">
-          {projects.map((project) => (
-            <li key={project.id}>
-              <button
-                className={project.id === selectedId ? "project-card selected" : "project-card"}
-                type="button"
-                aria-current={project.id === selectedId ? "page" : undefined}
-                onClick={() => onSelect(project)}
-              >
-                <span>{project.title}</span>
-                <small>
-                  Created{" "}
-                  {new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(
-                    new Date(project.created_at * 1000),
-                  )}
-                </small>
-              </button>
-            </li>
-          ))}
+          {projects.map((project) => {
+            const editing = editingId === project.id;
+            const confirmingDelete = confirmDeleteId === project.id;
+            return (
+              <li className="project-list-item" key={project.id}>
+                <div className="project-entry">
+                  <button
+                    className={
+                      project.id === selectedId ? "project-card selected" : "project-card"
+                    }
+                    type="button"
+                    aria-current={project.id === selectedId ? "page" : undefined}
+                    onClick={() => onSelect(project)}
+                  >
+                    <span>{project.title}</span>
+                    <small>
+                      Created{" "}
+                      {new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(
+                        new Date(project.created_at * 1000),
+                      )}
+                    </small>
+                  </button>
+                  <div className="project-actions" aria-label={`${project.title} actions`}>
+                    <button
+                      type="button"
+                      className="quiet-button"
+                      aria-label={`Rename ${project.title}`}
+                      disabled={renaming || deleting}
+                      onClick={() => beginRename(project)}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      className="danger-button"
+                      aria-label={`Delete ${project.title}`}
+                      disabled={renaming || deleting}
+                      onClick={() => {
+                        setEditingId(null);
+                        setConfirmDeleteId(project.id);
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+                {editing ? (
+                  <form
+                    className="project-inline-form"
+                    aria-label={`Rename project ${project.title}`}
+                    onSubmit={(event) => void submitRename(event, project)}
+                  >
+                    <label htmlFor={`rename-${project.id}`}>Project title</label>
+                    <input
+                      id={`rename-${project.id}`}
+                      autoFocus
+                      maxLength={200}
+                      value={renameTitle}
+                      onChange={(event) => setRenameTitle(event.target.value)}
+                    />
+                    <div className="button-row">
+                      <button
+                        type="button"
+                        className="quiet-button"
+                        onClick={() => setEditingId(null)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={
+                          renaming
+                          || renameTitle.trim().length === 0
+                          || renameTitle.trim() === project.title
+                        }
+                      >
+                        {renaming ? "Saving..." : "Save name"}
+                      </button>
+                    </div>
+                  </form>
+                ) : null}
+                {confirmingDelete ? (
+                  <div className="project-delete-confirm" role="group" aria-label="Delete project">
+                    <p>
+                      Delete <strong>{project.title}</strong> from the active studio? This cannot
+                      be undone here. Stop any active response or generation first.
+                    </p>
+                    <div className="button-row">
+                      <button
+                        type="button"
+                        className="quiet-button"
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        Keep project
+                      </button>
+                      <button
+                        type="button"
+                        className="danger-button"
+                        disabled={deleting}
+                        onClick={() => void confirmDelete(project)}
+                      >
+                        {deleting ? "Deleting..." : "Delete project"}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
         </ul>
       )}
     </aside>
@@ -403,7 +545,13 @@ function ChatEventCard({
           <strong>{speaker}</strong>
           <span>#{event.sequence}</span>
         </div>
-        <p>{chatValue(event, "text", "No text was returned.")}</p>
+        {event.event_type === "text" ? (
+          <div className="chat-markdown">
+            <Markdown skipHtml>{chatValue(event, "text", "No text was returned.")}</Markdown>
+          </div>
+        ) : (
+          <p className="chat-plain-text">{chatValue(event, "text", "No text was returned.")}</p>
+        )}
       </article>
     );
   }
@@ -606,8 +754,7 @@ function ChatStudio({
 
   const active = conversation?.active_turn_id !== null && conversation !== null;
   return (
-    <>
-      <main className="conversation chat-workspace" aria-labelledby="chat-heading">
+    <main className="conversation chat-workspace" aria-labelledby="chat-heading">
         <div className="panel-heading conversation-heading">
           <div>
             <p className="eyebrow">Durable agent conversation</p>
@@ -680,40 +827,7 @@ function ChatStudio({
             </div>
           </div>
         </form>
-      </main>
-      <aside className="inspector chat-authority" aria-labelledby="chat-authority-heading">
-        <div className="panel-heading">
-          <div>
-            <p className="eyebrow">Authority boundary</p>
-            <h2 id="chat-authority-heading">Project state, not chat state</h2>
-          </div>
-        </div>
-        <section className="guardrail">
-          <h3>Conversation is durable context.</h3>
-          <p>
-            Briefs, blueprints, lyrics, plans, approvals, jobs, and takes remain typed server
-            objects. A sentence in chat cannot accept a revision or authorize GPU work.
-          </p>
-        </section>
-        <dl className="authority-stats">
-          <div>
-            <dt>Replay cursor</dt>
-            <dd>{conversation?.last_event_sequence ?? 0}</dd>
-          </div>
-          <div>
-            <dt>Conversation</dt>
-            <dd>{conversation?.id.slice(0, 16) ?? "Opening…"}</dd>
-          </div>
-          <div>
-            <dt>Active turn</dt>
-            <dd>{conversation?.active_turn_id?.slice(0, 16) ?? "None"}</dd>
-          </div>
-        </dl>
-        <button type="button" onClick={onOpenDocuments}>
-          Review project documents
-        </button>
-      </aside>
-    </>
+    </main>
   );
 }
 
@@ -2312,6 +2426,42 @@ export default function App() {
     }
   }
 
+  async function renameProject(project: Project, title: string) {
+    try {
+      const renamed = await studioApi.renameProject(project.id, title);
+      setProjects((current) =>
+        current.map((item) => (item.id === renamed.id ? renamed : item)),
+      );
+      if (selected?.id === renamed.id) setSelected(renamed);
+      setAnnouncement(`${project.title} renamed to ${renamed.title}.`);
+    } catch (error) {
+      setAnnouncement(readableError(error));
+      throw error;
+    }
+  }
+
+  async function deleteProject(project: Project) {
+    try {
+      await studioApi.deleteProject(project.id);
+      const remaining = projects.filter((item) => item.id !== project.id);
+      setProjects(remaining);
+      if (selected?.id === project.id) {
+        selectionSequence.current += 1;
+        setSelected(null);
+        const fallback = remaining[0] ?? null;
+        if (fallback === null) {
+          clearStudioProjectUrl();
+        } else {
+          await selectProject(fallback);
+        }
+      }
+      setAnnouncement(`${project.title} deleted from the active studio.`);
+    } catch (error) {
+      setAnnouncement(readableError(error));
+      throw error;
+    }
+  }
+
   function changeWorkspaceMode(mode: WorkspaceMode) {
     setWorkspaceMode(mode);
     if (selected !== null) {
@@ -2428,6 +2578,8 @@ export default function App() {
             onSelect={(project) => void selectProject(project)}
             onCreate={createProject}
             onImport={importProject}
+            onRename={renameProject}
+            onDelete={deleteProject}
           />
           {selected === null ? (
             <EmptyStudio />

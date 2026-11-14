@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import Mapping
 from typing import Any, cast
@@ -29,6 +30,7 @@ from agent_music.postgres_migrations import PostgresConnection, PostgresMigrator
 from agent_music.project_repository import (
     CorruptRevisionError,
     InvalidProjectCursorError,
+    ProjectBusyError,
     ProjectImport,
     ProjectImportConflictError,
     ProjectPage,
@@ -36,6 +38,7 @@ from agent_music.project_repository import (
     canonical_json,
     content_checksum,
     validate_project_import,
+    validated_project_title,
 )
 
 
@@ -89,8 +92,7 @@ class PostgresProjectRepository:
         """Create one tenant-owned project root."""
 
         validate_identifier(str(owner_id))
-        if not title.strip():
-            raise ValueError("Project title must not be empty")
+        normalized_title = validated_project_title(title)
         resolved_id = project_id or ProjectId(new_identifier("prj"))
         validate_identifier(str(resolved_id))
         timestamp = time.time() if created_at is None else created_at
@@ -100,21 +102,82 @@ class PostgresProjectRepository:
                 INSERT INTO projects(id, owner_id, title, created_at)
                 VALUES (%s, %s, %s, %s)
                 """,
-                (str(resolved_id), str(owner_id), title.strip(), timestamp),
+                (str(resolved_id), str(owner_id), normalized_title, timestamp),
             )
-        return Project(resolved_id, owner_id, title.strip(), timestamp)
+        return Project(resolved_id, owner_id, normalized_title, timestamp)
 
     def get_project(self, *, owner_id: UserId, project_id: ProjectId) -> Project:
         """Return an owned project without revealing cross-tenant existence."""
 
         with self._pool.connection() as connection:
             row = connection.execute(
-                "SELECT * FROM projects WHERE id = %s AND owner_id = %s",
+                """
+                SELECT * FROM projects
+                WHERE id = %s AND owner_id = %s AND deleted_at IS NULL
+                """,
                 (str(project_id), str(owner_id)),
             ).fetchone()
         if row is None:
             raise KeyError(str(project_id))
         return self._row_to_project(row)
+
+    def rename_project(
+        self,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        title: str,
+    ) -> Project:
+        """Rename one active tenant-owned project without changing its identity."""
+
+        normalized_title = validated_project_title(title)
+        with self._pool.connection() as connection:
+            result = connection.execute(
+                """
+                UPDATE projects SET title = %s
+                WHERE id = %s AND owner_id = %s AND deleted_at IS NULL
+                """,
+                (normalized_title, str(project_id), str(owner_id)),
+            )
+        if result.rowcount != 1:
+            raise KeyError(str(project_id))
+        return self.get_project(owner_id=owner_id, project_id=project_id)
+
+    def delete_project(
+        self,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        deleted_at: float | None = None,
+    ) -> None:
+        """Tombstone a project while preserving immutable audit and revision records."""
+
+        timestamp = time.time() if deleted_at is None else deleted_at
+        if not math.isfinite(timestamp) or timestamp < 0:
+            raise ValueError("Project deletion timestamp is invalid")
+        with self._pool.connection() as connection, connection.transaction():
+            self._require_owned_project(
+                connection,
+                owner_id=owner_id,
+                project_id=project_id,
+                for_update=True,
+            )
+            active_turn = connection.execute(
+                """
+                SELECT 1 FROM chat_conversations
+                WHERE project_id = %s AND owner_id = %s AND active_turn_id IS NOT NULL
+                """,
+                (str(project_id), str(owner_id)),
+            ).fetchone()
+            if active_turn is not None:
+                raise ProjectBusyError("Stop the active agent response before deletion")
+            connection.execute(
+                """
+                UPDATE projects SET deleted_at = %s
+                WHERE id = %s AND owner_id = %s AND deleted_at IS NULL
+                """,
+                (timestamp, str(project_id), str(owner_id)),
+            )
 
     def list_projects(
         self,
@@ -135,7 +198,7 @@ class PostgresProjectRepository:
                 cursor_row = connection.execute(
                     """
                     SELECT created_at, id FROM projects
-                    WHERE id = %s AND owner_id = %s
+                    WHERE id = %s AND owner_id = %s AND deleted_at IS NULL
                     """,
                     (cursor, str(owner_id)),
                 ).fetchone()
@@ -146,7 +209,7 @@ class PostgresProjectRepository:
             rows = connection.execute(
                 """
                 SELECT * FROM projects
-                WHERE owner_id = %s AND (
+                WHERE owner_id = %s AND deleted_at IS NULL AND (
                     created_at > %s OR (created_at = %s AND id > %s)
                 )
                 ORDER BY created_at ASC, id ASC
@@ -382,7 +445,7 @@ class PostgresProjectRepository:
                 FROM project_revisions AS revision
                 JOIN projects AS project ON project.id = revision.project_id
                 WHERE revision.id = %s AND revision.project_id = %s
-                  AND project.owner_id = %s
+                  AND project.owner_id = %s AND project.deleted_at IS NULL
                 """,
                 (str(revision_id), str(project_id), str(owner_id)),
             ).fetchone()
@@ -419,7 +482,7 @@ class PostgresProjectRepository:
                 FROM project_revisions AS revision
                 JOIN projects AS project ON project.id = revision.project_id
                 WHERE revision.project_id = %s AND revision.document_type = %s
-                  AND project.owner_id = %s
+                  AND project.owner_id = %s AND project.deleted_at IS NULL
                 ORDER BY revision.created_at ASC, revision.revision_order ASC
                 """,
                 (str(project_id), document_type.value, str(owner_id)),
@@ -442,6 +505,7 @@ class PostgresProjectRepository:
                 FROM project_revision_index AS project_index
                 JOIN projects AS project ON project.id = project_index.project_id
                 WHERE project_index.project_id = %s AND project.owner_id = %s
+                  AND project.deleted_at IS NULL
                 ORDER BY project_index.document_type
                 """,
                 (str(project_id), str(owner_id)),
@@ -472,7 +536,11 @@ class PostgresProjectRepository:
     ) -> dict[str, Any]:
         lock = " FOR UPDATE" if for_update else ""
         row = connection.execute(
-            "SELECT * FROM projects WHERE id = %s AND owner_id = %s" + lock,
+            """
+            SELECT * FROM projects
+            WHERE id = %s AND owner_id = %s AND deleted_at IS NULL
+            """
+            + lock,
             (str(project_id), str(owner_id)),
         ).fetchone()
         if row is None:

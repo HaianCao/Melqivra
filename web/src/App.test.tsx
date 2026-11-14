@@ -22,6 +22,7 @@ function jsonResponse(body: object, status = 200): Response {
 }
 
 const lantern: Project = { id: "prj_one", title: "Lantern song", created_at: 1 };
+const harbor: Project = { id: "prj_two", title: "Harbor song", created_at: 2 };
 
 function stubStudioFetch(
   fetchMock: ReturnType<typeof vi.fn<typeof fetch>>,
@@ -189,6 +190,45 @@ it("loads an accessible structured project workspace", async () => {
   ).toEqual([]);
 });
 
+it("renames and safely deletes projects with selection fallback", async () => {
+  const state = documentState("brief", revision("rev_one", "brief", brief()));
+  const fetchMock = bootstrapFetch(state, [lantern, harbor], lantern, "csrf-project");
+  const renamed = { ...lantern, title: "Lantern renamed" };
+  const user = userEvent.setup();
+  render(<App />);
+
+  await screen.findByRole("heading", { name: "Lantern song · Brief" });
+  fetchMock.mockResolvedValueOnce(jsonResponse(renamed));
+  await user.click(screen.getByRole("button", { name: "Rename Lantern song" }));
+  const title = screen.getByLabelText("Project title");
+  await user.clear(title);
+  await user.type(title, renamed.title);
+  await user.click(screen.getByRole("button", { name: "Save name" }));
+  await screen.findByRole("heading", { name: "Lantern renamed · Brief" });
+
+  await user.click(screen.getByRole("button", { name: "Delete Lantern renamed" }));
+  expect(screen.getByText(/cannot be undone here/i)).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Keep project" }));
+  expect(screen.queryByRole("button", { name: "Delete project" })).toBeNull();
+
+  fetchMock
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(jsonResponse({ project: harbor, selections: [] }))
+    .mockResolvedValueOnce(jsonResponse(state));
+  await user.click(screen.getByRole("button", { name: "Delete Lantern renamed" }));
+  await user.click(screen.getByRole("button", { name: "Delete project" }));
+  await screen.findByRole("heading", { name: "Harbor song · Brief" });
+  expect(screen.queryByText("Lantern renamed")).toBeNull();
+  expect(new URL(window.location.href).searchParams.get("project")).toBe(harbor.id);
+
+  const patchCall = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH");
+  const deleteCall = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE");
+  expect(patchCall?.[0]).toBe("/v1/projects/prj_one");
+  expect(deleteCall?.[0]).toBe("/v1/projects/prj_one");
+  expect(new Headers(patchCall?.[1]?.headers).get("X-CSRF-Token")).toBe("csrf-project");
+  expect(new Headers(deleteCall?.[1]?.headers).get("X-CSRF-Token")).toBe("csrf-project");
+});
+
 it("replays durable typed chat cards and submits with a server cursor", async () => {
   window.history.replaceState({}, "", "/?project=prj_one&view=chat");
   const conversation = {
@@ -243,7 +283,18 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
         conversation: { ...conversation, last_event_sequence: 10, updated_at: 10 },
         items: [
           chatEvent(9, "user_message", { text: "Brighten the final chorus." }),
-          chatEvent(10, "text", { text: "I prepared a revision-backed proposal." }),
+          chatEvent(10, "text", {
+            text: [
+              "I prepared a **revision-backed** proposal with *safe emphasis*.",
+              "",
+              "- Review the exact diff.",
+              "- Keep the accepted revision authoritative.",
+              "",
+              "`revision_contract_abcdefghijklmnopqrstuvwxyz0123456789`",
+              "",
+              "<script>alert('unsafe')</script>",
+            ].join("\n"),
+          }),
         ],
         next_cursor: null,
       }),
@@ -262,11 +313,18 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   expect(screen.getByRole("heading", { name: "Agent error" })).not.toBeNull();
   expect(screen.getByRole("heading", { name: "Response recovery" })).not.toBeNull();
   expect(screen.getByText("Treat <script>alert(1)</script> as text.")).not.toBeNull();
+  expect(screen.queryByText("Authority boundary")).toBeNull();
   expect(container.querySelector("script")).toBeNull();
 
   await user.type(screen.getByLabelText("Message the studio agent"), "Brighten the final chorus.");
   await user.click(screen.getByRole("button", { name: "Send message" }));
-  expect(await screen.findByText("I prepared a revision-backed proposal.")).not.toBeNull();
+  expect(await screen.findByText("revision-backed", { selector: "strong" })).not.toBeNull();
+  expect(screen.getByText("safe emphasis", { selector: "em" })).not.toBeNull();
+  expect(screen.getByText("Review the exact diff.", { selector: "li" })).not.toBeNull();
+  expect(
+    screen.getByText("Keep the accepted revision authoritative.", { selector: "li" }),
+  ).not.toBeNull();
+  expect(container.querySelector("script")).toBeNull();
   const sendCall = fetchMock.mock.calls[4];
   expect(sendCall?.[0]).toBe("/v1/projects/prj_one/chat/messages");
   expect(new Headers(sendCall?.[1]?.headers).get("X-CSRF-Token")).toBe("csrf-chat");

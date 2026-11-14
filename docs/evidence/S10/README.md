@@ -201,3 +201,35 @@ audits pass, and the unchanged web gate passes 14 component/contract tests plus
 typecheck and production build.
 
 Machine-readable evidence: `planner-workflow-results.json`.
+
+## Web studio conversation and project-lifecycle repair
+
+The Conversation workspace now renders safe CommonMark responses, including
+headings, strong/emphasized text, lists, links, inline code, fenced code, and
+block quotes. Raw HTML is disabled. Long URLs, identifiers, code, and JSON wrap
+inside their cards; the chat pane explicitly hides horizontal overflow and is
+the only scrolling conversation surface. The redundant authority inspector was
+removed, leaving project navigation and the full-width conversation at desktop
+sizes. The viewport shell now uses the root percentage height so browser resize
+and 390 px layouts remain pinned without document scrolling.
+
+Every active project now has accessible inline rename and delete controls.
+Rename preserves the project ID and all revision history. Delete is an
+authorized soft tombstone: it removes the project from active tenant reads while
+preserving immutable revisions and audit/evaluation evidence. It is refused
+while an agent turn or project generation/edit job remains active. SQLite schema
+version 3 and PostgreSQL migration `0012_add_project_lifecycle.sql` implement the
+same contract without cross-tenant existence disclosure.
+
+The complete gate discovers 395 tests: 349 pass and 46 expected infrastructure
+tests skip. Ruff and strict mypy pass on 115 source files; critical
+scheduler/job-store coverage remains 87%; wheel/sdist and dependency audits
+pass. PostgreSQL 17 passes 46/46 migration and adapter contracts. The web gate
+passes 15 component/accessibility tests, strict typecheck, production build, and
+the high-severity audit with zero vulnerabilities. Chrome 157 passes the full
+S10 acceptance flow at 1440 x 1000 and 390 x 844 with 29 axe rules, zero
+violations, zero browser errors, no horizontal overflow, safe Markdown, project
+rename/delete, and pinned chat scrolling. No GPU, provider, or paid activity
+occurred.
+
+Updated machine-readable evidence: `browser-acceptance-results.json`.

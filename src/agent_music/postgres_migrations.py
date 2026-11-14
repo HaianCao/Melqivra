@@ -100,6 +100,11 @@ POSTGRES_MIGRATIONS = (
         name="evaluation_evidence",
         resource="migrations/postgresql/0011_create_evaluation_evidence.sql",
     ),
+    PostgresMigration(
+        version=12,
+        name="project_lifecycle",
+        resource="migrations/postgresql/0012_add_project_lifecycle.sql",
+    ),
 )
 
 

@@ -602,7 +602,11 @@ class PostgresChatRepository:
     ) -> Mapping[str, Any]:
         lock = " FOR UPDATE" if for_update else ""
         row = connection.execute(
-            "SELECT * FROM projects WHERE id = %s AND owner_id = %s" + lock,
+            """
+            SELECT * FROM projects
+            WHERE id = %s AND owner_id = %s AND deleted_at IS NULL
+            """
+            + lock,
             (str(project_id), str(owner_id)),
         ).fetchone()
         if row is None:
@@ -620,8 +624,11 @@ class PostgresChatRepository:
         lock = " FOR UPDATE" if for_update else ""
         return connection.execute(
             """
-            SELECT * FROM chat_conversations
-            WHERE project_id = %s AND owner_id = %s
+            SELECT conversation.*
+            FROM chat_conversations AS conversation
+            JOIN projects AS project ON project.id = conversation.project_id
+            WHERE conversation.project_id = %s AND conversation.owner_id = %s
+              AND project.deleted_at IS NULL
             """
             + lock,
             (str(project_id), str(owner_id)),

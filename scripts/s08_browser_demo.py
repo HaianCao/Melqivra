@@ -159,8 +159,12 @@ class DeterministicStudioExecutor:
             EventKind.TEXT,
             {
                 "text": (
-                    "I created a brief, blueprint, and generation plan as working revisions. "
-                    "Review and accept each one in Documents; chat cannot accept or approve them."
+                    "I created **a brief, blueprint, and generation plan** "
+                    "as working revisions.\n\n"
+                    "- Review each document in **Documents**.\n"
+                    "- Accept only the revision you want to keep.\n"
+                    "- Chat cannot accept or approve revisions.\n\n"
+                    "Trace: `revision_contract_" + "x" * 120 + "`"
                 ),
                 "finish_reason": "stop",
             },

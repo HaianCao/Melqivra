@@ -245,6 +245,22 @@ async function runAxe(page, label) {
   return result.passes.length;
 }
 
+async function inspectChatLayout(page) {
+  return page.evaluate(() => {
+    const chat = document.querySelector(".chat-scroll");
+    if (!(chat instanceof HTMLElement)) throw new Error("Chat scroll container is unavailable");
+    return {
+      viewportWidth: window.innerWidth,
+      documentScrollWidth: document.documentElement.scrollWidth,
+      bodyScrollHeight: document.body.scrollHeight,
+      viewportHeight: window.innerHeight,
+      chatClientWidth: chat.clientWidth,
+      chatScrollWidth: chat.scrollWidth,
+      chatOverflowX: getComputedStyle(chat).overflowX,
+    };
+  });
+}
+
 async function acceptCurrentRevision(page) {
   const accept = page.getByRole("button", { name: "Accept", exact: true });
   await accept.waitFor();
@@ -324,6 +340,29 @@ async function main() {
     await page.keyboard.press("Enter");
     assert.equal(new URL(page.url()).hash, "#studio-workspace");
 
+    const lifecycleTitle = `Project lifecycle ${Date.now()}`;
+    await page.getByLabel("New project title").fill(lifecycleTitle);
+    await page.getByLabel("New project title").press("Enter");
+    await page.getByRole("heading", { name: lifecycleTitle, exact: true }).waitFor();
+    await page.getByRole("button", { name: `Rename ${lifecycleTitle}`, exact: true }).click();
+    const renamedLifecycleTitle = `${lifecycleTitle} renamed`;
+    await page.getByLabel("Project title", { exact: true }).fill(renamedLifecycleTitle);
+    await page.getByRole("button", { name: "Save name", exact: true }).click();
+    await page.getByRole("heading", { name: renamedLifecycleTitle, exact: true }).waitFor();
+    await page
+      .getByRole("button", { name: `Delete ${renamedLifecycleTitle}`, exact: true })
+      .click();
+    await page.getByRole("button", { name: "Keep project", exact: true }).click();
+    assert.equal(
+      await page.getByRole("heading", { name: renamedLifecycleTitle, exact: true }).count(),
+      1,
+    );
+    await page
+      .getByRole("button", { name: `Delete ${renamedLifecycleTitle}`, exact: true })
+      .click();
+    await page.getByRole("button", { name: "Delete project", exact: true }).click();
+    await page.getByText("No projects yet.", { exact: true }).waitFor();
+
     const projectTitle = `S08 CLI acceptance ${Date.now()}`;
     await page.getByLabel("New project title").fill(projectTitle);
     await page.getByLabel("New project title").press("Enter");
@@ -339,6 +378,26 @@ async function main() {
     await page
       .getByText("This local acceptance flow uses deterministic CPU tones", { exact: false })
       .waitFor();
+    const agentMessage = page.locator(".chat-message.text").last();
+    assert.equal(await agentMessage.locator(".chat-markdown strong").count(), 2);
+    assert.equal(await agentMessage.locator("li").count(), 3);
+    assert.equal(await page.getByText("Authority boundary", { exact: true }).count(), 0);
+    const desktopChatLayout = await inspectChatLayout(page);
+    assert.equal(desktopChatLayout.documentScrollWidth <= desktopChatLayout.viewportWidth + 1, true);
+    assert.equal(desktopChatLayout.chatScrollWidth <= desktopChatLayout.chatClientWidth + 1, true);
+    assert.equal(desktopChatLayout.bodyScrollHeight <= desktopChatLayout.viewportHeight + 1, true);
+    assert.equal(desktopChatLayout.chatOverflowX, "hidden");
+    await page.setViewportSize({ width: 390, height: 844 });
+    const narrowChatLayout = await inspectChatLayout(page);
+    assert.equal(narrowChatLayout.documentScrollWidth <= narrowChatLayout.viewportWidth + 1, true);
+    assert.equal(narrowChatLayout.chatScrollWidth <= narrowChatLayout.chatClientWidth + 1, true);
+    assert.equal(
+      narrowChatLayout.bodyScrollHeight <= narrowChatLayout.viewportHeight + 1,
+      true,
+      `narrow chat viewport overflow: ${JSON.stringify(narrowChatLayout)}`,
+    );
+    assert.equal(narrowChatLayout.chatOverflowX, "hidden");
+    await page.setViewportSize({ width: 1440, height: 1000 });
 
     const documents = page.getByRole("button", { name: "Documents", exact: true });
     await documents.focus();
@@ -692,6 +751,9 @@ async function main() {
       narrow_viewport: { width: 390, height: 844 },
       keyboard_navigation: "passed",
       chat_to_revision_flow: "passed",
+      project_rename_delete: "passed",
+      markdown_rendering: "passed",
+      chat_viewport_pinned: "passed",
       exact_approval_and_generation: "passed",
       playable_takes: stage === "s09" ? 3 : 2,
       reload_recovery: "passed",

@@ -1115,6 +1115,52 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(422, invalid.status_code, invalid.text)
         self.assertEqual("invalid_project", invalid.json()["error"]["code"])
 
+        renamed = await self.client.patch(
+            f"/v1/projects/{created_id}",
+            headers=self._headers("alice"),
+            json={"title": "  First light renamed  "},
+        )
+        self.assertEqual(200, renamed.status_code, renamed.text)
+        self.assertEqual("First light renamed", renamed.json()["title"])
+        invalid_rename = await self.client.patch(
+            f"/v1/projects/{created_id}",
+            headers=self._headers("alice"),
+            json={"title": "   "},
+        )
+        self.assertEqual(422, invalid_rename.status_code, invalid_rename.text)
+        hidden_rename = await self.client.patch(
+            f"/v1/projects/{created_id}",
+            headers=self._headers("bob"),
+            json={"title": "Stolen"},
+        )
+        hidden_delete = await self.client.delete(
+            f"/v1/projects/{created_id}",
+            headers=self._headers("bob"),
+        )
+        for response in (hidden_rename, hidden_delete):
+            self.assertEqual(404, response.status_code, response.text)
+            self.assertEqual("project_not_found", response.json()["error"]["code"])
+
+        deleted = await self.client.delete(
+            f"/v1/projects/{created_id}",
+            headers=self._headers("alice"),
+        )
+        self.assertEqual(204, deleted.status_code, deleted.text)
+        self.assertEqual("", deleted.text)
+        deleted_detail = await self.client.get(
+            f"/v1/projects/{created_id}",
+            headers=self._headers("alice"),
+        )
+        self.assertEqual(404, deleted_detail.status_code, deleted_detail.text)
+        active_projects = await self.client.get(
+            "/v1/projects?limit=2",
+            headers=self._headers("alice"),
+        )
+        self.assertNotIn(
+            created_id,
+            [item["id"] for item in active_projects.json()["items"]],
+        )
+
     async def test_cookie_session_mutations_require_exact_csrf_token(self) -> None:
         injected_settings = replace(self.settings, api_auth_mode="injected")
         session_token = "opaque-cookie-session-token"
@@ -1174,6 +1220,39 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 json={"title": "Allowed"},
             )
             self.assertEqual(201, accepted.status_code, accepted.text)
+
+    async def test_project_delete_is_refused_while_agent_turn_is_active(self) -> None:
+        project = self.project_repository.create_project(
+            owner_id=UserId("alice"),
+            title="Busy conversation",
+            project_id=ProjectId("prj_busy_chat"),
+            created_at=1.0,
+        )
+        self.chat_repository.get_or_create_conversation(
+            owner_id=UserId("alice"),
+            project_id=project.id,
+        )
+        self.chat_repository.begin_user_turn(
+            owner_id=UserId("alice"),
+            project_id=project.id,
+            content="Keep planning",
+            client_message_id="msg_busy_delete",
+            lease_seconds=30.0,
+        )
+
+        response = await self.client.delete(
+            f"/v1/projects/{project.id}",
+            headers=self._headers("alice"),
+        )
+        self.assertEqual(409, response.status_code, response.text)
+        self.assertEqual("project_busy", response.json()["error"]["code"])
+        self.assertEqual(
+            project,
+            self.project_repository.get_project(
+                owner_id=UserId("alice"),
+                project_id=project.id,
+            ),
+        )
 
     async def test_durable_chat_cards_replay_idempotently_and_isolate_tenants(self) -> None:
         project = self.project_repository.create_project(

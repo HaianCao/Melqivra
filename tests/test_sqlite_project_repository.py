@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from agent_music.chat_repository import SqliteChatRepository
 from agent_music.domain import (
     DocumentType,
     ProjectId,
@@ -17,6 +18,7 @@ from agent_music.domain import (
 from agent_music.project_repository import (
     CorruptRevisionError,
     InvalidProjectCursorError,
+    ProjectBusyError,
     RevisionConflictError,
     SqliteProjectRepository,
     content_checksum,
@@ -193,6 +195,83 @@ class SqliteProjectRepositoryTests(unittest.TestCase):
                 limit=2,
                 cursor=str(second.id),
             )
+
+    def test_project_rename_and_tombstone_preserve_immutable_history(self) -> None:
+        revision = self.repository.commit_revision(
+            owner_id=self.alice,
+            project_id=self.project.id,
+            document_type=DocumentType.BRIEF,
+            payload={"concept": "preserved"},
+            expected_working_revision_id=None,
+            actor="user",
+            reason="initial",
+        )
+        renamed = self.repository.rename_project(
+            owner_id=self.alice,
+            project_id=self.project.id,
+            title="  Renamed song  ",
+        )
+        self.assertEqual("Renamed song", renamed.title)
+        with self.assertRaises(KeyError):
+            self.repository.rename_project(
+                owner_id=UserId("usr_bob"),
+                project_id=self.project.id,
+                title="Stolen name",
+            )
+
+        self.repository.delete_project(
+            owner_id=self.alice,
+            project_id=self.project.id,
+            deleted_at=4.0,
+        )
+        with self.assertRaises(KeyError):
+            self.repository.get_project(owner_id=self.alice, project_id=self.project.id)
+        with self.assertRaises(KeyError):
+            self.repository.get_revision(
+                owner_id=self.alice,
+                project_id=self.project.id,
+                revision_id=revision.id,
+            )
+        self.assertEqual((), self.repository.list_projects(owner_id=self.alice, limit=10).items)
+
+        connection = sqlite3.connect(self.database)
+        try:
+            project_row = connection.execute(
+                "SELECT title, deleted_at FROM projects WHERE id = ?",
+                (str(self.project.id),),
+            ).fetchone()
+            revision_count = connection.execute(
+                "SELECT COUNT(*) FROM revisions WHERE project_id = ?",
+                (str(self.project.id),),
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(("Renamed song", 4.0), project_row)
+        self.assertEqual(1, revision_count[0])
+
+    def test_project_delete_is_refused_during_active_chat_turn(self) -> None:
+        chat = SqliteChatRepository(self.database, wall_clock=lambda: 2.0)
+        try:
+            chat.get_or_create_conversation(owner_id=self.alice, project_id=self.project.id)
+            chat.begin_user_turn(
+                owner_id=self.alice,
+                project_id=self.project.id,
+                content="Keep working",
+                client_message_id="msg_active",
+                lease_seconds=30.0,
+            )
+            with self.assertRaises(ProjectBusyError):
+                self.repository.delete_project(
+                    owner_id=self.alice,
+                    project_id=self.project.id,
+                    deleted_at=3.0,
+                )
+            self.assertEqual(
+                self.project,
+                self.repository.get_project(owner_id=self.alice, project_id=self.project.id),
+            )
+        finally:
+            chat.close()
 
     def test_database_trigger_prevents_revision_mutation(self) -> None:
         revision = self.repository.commit_revision(
