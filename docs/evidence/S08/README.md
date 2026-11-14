@@ -1,6 +1,6 @@
 # S08 evidence — agentic web studio
 
-Status: `IN_PROGRESS`
+Status: `DONE`
 
 Recorded from: 2026-11-14 (Asia/Saigon)
 
@@ -305,24 +305,33 @@ tenant isolation. That run found and fixed one real integration regression: the
 S07 recovery reset now includes the S08 chat tables before truncating projects.
 Both containers and the named MinIO volume were removed.
 
-The local acceptance API and Vite preview both returned HTTP 200. A deterministic
-chat executor can take a blank browser-created project to reviewable brief,
-blueprint, and generation-plan revisions without accepting them; exact browser
-acceptance/approval then targets the synthetic two-take path. Interactive
-execution could not be observed because the browser-control host returned
-`browser access host is unavailable`. Per the required computer-control workflow,
-no alternate browser automation was improvised. Exact results and cleanup are in
+The local acceptance API and Vite preview both return HTTP 200. Checkpoint
+`cfc9b70` adds a locked Playwright-core CLI contract using the installed Chrome
+binary, and `322c655` strengthens it with an actual native audio-play assertion.
+From a blank project, real Chrome 157 creates the project by keyboard, submits a
+durable chat turn, observes three revision-backed diffs, accepts brief,
+blueprint, and generation-plan revisions, approves the exact synthetic backend
+request, follows durable progress to success, loads two authorized WAV blobs,
+keeps distinct A/B selections, starts native playback, opens complete provenance,
+and reconstructs the job and take library after reload.
+
+The same CLI run covers 1440 x 1000 and 390 x 844 viewports. It records no
+horizontal overflow, browser console error, or page exception. Axe executes in
+the rendered browser at both sizes with 29 passing rules and zero WCAG 2 A/AA,
+2.1 AA, or 2.2 AA violations. The first real-browser run exposed insufficient
+muted-label contrast, a five-pixel narrow take-card overflow, and a missing
+favicon; all three were fixed before the passing evidence. The fixture uses only
+deterministic CPU audio, launches on free loopback ports, and removes its
+temporary database, artifacts, processes, and state. Exact results are in
 `final-studio-results.json`.
 
-## Current blockers and limits
+## Known limits
 
-- All planned S08 product code and non-interactive contracts are implemented.
-  Stage closure remains blocked only on observing the required desktop,
-  keyboard/focus, narrow-viewport, compare/play, and reload browser demo because
-  the browser-control host is unavailable.
 - Production session issuance is deployment-owned; the repository supplies the
   authenticated cookie/CSRF verifier but intentionally does not implement a
   password or identity database.
 - Real backend capability limits remain unchanged. Unsupported operations must
-  remain explicit, and no new GPU or provider claim is authorized by this stage
-  start.
+  remain explicit. The closure run makes no new GPU, provider, or music-quality
+  claim.
+- The closure and tag are local until explicitly pushed; hosted CI results for
+  the closure commit are therefore not claimed here.

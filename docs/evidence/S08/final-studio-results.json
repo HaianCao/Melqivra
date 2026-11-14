@@ -1,8 +1,21 @@
 {
-  "browser_preview": {
+  "browser_cli": {
     "api_health_http_status": 200,
-    "interactive_control_error": "browser access host is unavailable",
-    "interactive_demo_observed": false,
+    "axe_desktop_passes": 29,
+    "axe_narrow_passes": 29,
+    "axe_violations": 0,
+    "browser": "Chrome 157.0.8103.51",
+    "browser_errors": 0,
+    "chat_to_revision_flow": "passed",
+    "desktop_viewport": [1440, 1000],
+    "exact_approval_and_generation": "passed",
+    "horizontal_overflow": false,
+    "keyboard_navigation": "passed",
+    "narrow_viewport": [390, 844],
+    "native_audio_playback": "passed",
+    "playable_takes": 2,
+    "reload_recovery": "passed",
+    "status": "passed",
     "vite_http_status": 200
   },
   "cleanup": {
@@ -25,7 +38,7 @@
     "passed": 57,
     "status": "passed"
   },
-  "status": "blocked_on_interactive_browser_host",
+  "status": "passed",
   "web": {
     "axe": "passed",
     "build": "passed",
