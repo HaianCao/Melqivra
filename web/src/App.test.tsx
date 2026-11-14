@@ -259,6 +259,196 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   ).toEqual([]);
 });
 
+it("approves an exact generation contract and recovers failed queue state", async () => {
+  window.history.replaceState({}, "", "/?project=prj_one&view=generation");
+  const approval = {
+    approval_id: "approval_exact",
+    action: `music.generate:${"a".repeat(64)}`,
+    risk: "gpu",
+    project_id: lantern.id,
+    decision: "pending",
+    created_at: 1,
+    decided_at: null,
+  };
+  const generation = (decision: "pending" | "approved") => ({
+    project_id: lantern.id,
+    contract_checksum: "c".repeat(64),
+    brief_revision_id: "rev_brief",
+    blueprint_revision_id: "rev_blueprint",
+    lyrics_revision_id: "rev_lyrics",
+    plan_revision_id: "rev_plan",
+    candidates: [
+      {
+        backend_id: "heartmula_3b",
+        backend_revision: "source_pin",
+        release_status: "verified_candidate",
+        note: "Verified on T4 with a narrow memory margin.",
+        model_ids: ["HeartMuLa/model@pin"],
+        license_ids: ["Apache-2.0"],
+        request_checksum: "a".repeat(64),
+        request: {
+          project_id: lantern.id,
+          operation: "text2music",
+          language: "en",
+          vocal_mode: "vocal",
+          duration_seconds: 30,
+          takes: [
+            { take_id: "take_01", label: "faithful", seed: 100 },
+            { take_id: "take_02", label: "expressive", seed: 8019 },
+          ],
+        },
+        approval: { ...approval, decision, decided_at: decision === "approved" ? 2 : null },
+      },
+    ],
+  });
+  const failedJob = {
+    id: "job_failed",
+    user_id: "usr_local",
+    kind: "music.generate",
+    payload: {
+      approval_id: approval.approval_id,
+      generation_request: { project_id: lantern.id },
+    },
+    state: "failed",
+    created_at: 3,
+    updated_at: 4,
+    started_at: 3,
+    finished_at: 4,
+    result: null,
+    error: "Remote generation failed safely",
+    cancel_requested: false,
+    attempt_count: 1,
+    max_attempts: 3,
+    queue_position: null,
+  };
+  const retriedJob = {
+    ...failedJob,
+    id: "job_retry",
+    state: "cancelled",
+    error: "Job cancelled",
+    created_at: 5,
+    updated_at: 6,
+    started_at: null,
+    finished_at: 6,
+    attempt_count: 0,
+  };
+  const runner = {
+    state: "ready",
+    session_name: "fake-session-1",
+    current_job_id: null,
+    last_activity_at: 4,
+    idle_deadline_at: 304,
+    strategy: "fake",
+    idle_timeout_seconds: 300,
+    max_concurrency: 1,
+    worker_mode: "embedded",
+  };
+  const fetchMock = vi.fn<typeof fetch>();
+  fetchMock
+    .mockResolvedValueOnce(
+      jsonResponse({
+        user_id: "usr_local",
+        subject: "usr_local",
+        authentication_method: "development_header",
+        csrf_token: "csrf-generate",
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse({ items: [lantern], next_cursor: null }))
+    .mockResolvedValueOnce(jsonResponse({ project: lantern, selections: [] }))
+    .mockResolvedValueOnce(jsonResponse(generation("pending")))
+    .mockResolvedValueOnce(jsonResponse({ items: [], next_cursor: null }))
+    .mockResolvedValueOnce(jsonResponse(runner))
+    .mockResolvedValueOnce(jsonResponse({ ...approval, decision: "approved", decided_at: 2 }))
+    .mockResolvedValueOnce(jsonResponse(generation("approved")))
+    .mockResolvedValueOnce(jsonResponse({ items: [], next_cursor: null }))
+    .mockResolvedValueOnce(jsonResponse(runner))
+    .mockResolvedValueOnce(jsonResponse({ ...failedJob, state: "queued", error: null }, 202))
+    .mockResolvedValueOnce(jsonResponse(generation("approved")))
+    .mockResolvedValueOnce(jsonResponse({ items: [failedJob], next_cursor: null }))
+    .mockResolvedValueOnce(jsonResponse(runner))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        job: failedJob,
+        items: [
+          {
+            job_id: failedJob.id,
+            sequence: 1,
+            event_type: "job.queued",
+            payload: {},
+            job_state: "queued",
+            attempt_number: 0,
+            created_at: 3,
+          },
+          {
+            job_id: failedJob.id,
+            sequence: 2,
+            event_type: "job.failed",
+            payload: {},
+            job_state: "failed",
+            attempt_number: 1,
+            created_at: 4,
+          },
+        ],
+        next_cursor: null,
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse({ ...retriedJob, state: "queued" }, 202))
+    .mockResolvedValueOnce(jsonResponse(generation("approved")))
+    .mockResolvedValueOnce(
+      jsonResponse({ items: [failedJob, retriedJob], next_cursor: null }),
+    )
+    .mockResolvedValueOnce(jsonResponse(runner))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        job: retriedJob,
+        items: [
+          {
+            job_id: retriedJob.id,
+            sequence: 1,
+            event_type: "job.queued",
+            payload: {},
+            job_state: "queued",
+            attempt_number: 0,
+            created_at: 5,
+          },
+          {
+            job_id: retriedJob.id,
+            sequence: 2,
+            event_type: "job.cancelled",
+            payload: {},
+            job_state: "cancelled",
+            attempt_number: 0,
+            created_at: 6,
+          },
+        ],
+        next_cursor: null,
+      }),
+    );
+  vi.stubGlobal("fetch", fetchMock);
+  const user = userEvent.setup();
+  const { container } = render(<App />);
+
+  expect(await screen.findByRole("heading", { name: "Immutable generation contract" })).not.toBeNull();
+  expect(screen.getByText("seed 100")).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Approve exact contract" }));
+  expect(await screen.findByRole("button", { name: "Submit generation" })).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Submit generation" }));
+  expect(await screen.findByText("Remote generation failed safely")).not.toBeNull();
+  expect(screen.getByText("job · failed")).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Retry once" }));
+  expect(await screen.findByText("Job cancelled")).not.toBeNull();
+  expect(fetchMock.mock.calls[6]?.[0]).toContain("/decision");
+  expect(new Headers(fetchMock.mock.calls[6]?.[1]?.headers).get("X-CSRF-Token")).toBe(
+    "csrf-generate",
+  );
+  expect(fetchMock.mock.calls[10]?.[0]).toBe("/v1/projects/prj_one/generation/jobs");
+  expect(fetchMock.mock.calls[14]?.[0]).toContain("/events/replay?after=0");
+  expect(fetchMock.mock.calls[15]?.[0]).toBe("/v1/gpu/jobs/job_failed/retry");
+  expect(
+    (await axe(container, { rules: { "color-contrast": { enabled: false } } })).violations,
+  ).toEqual([]);
+});
+
 it("creates and selects a project with CSRF-protected service mutations", async () => {
   const fetchMock = bootstrapFetch(undefined, undefined, undefined, "csrf-test-token");
   const created = { id: "prj_two", title: "New horizon", created_at: 2 };

@@ -14,11 +14,13 @@ _TRACEPARENT = re.compile(
     r"^00-(?P<trace_id>[0-9a-f]{32})-(?P<parent_id>[0-9a-f]{16})-(?P<flags>[0-9a-f]{2})$"
 )
 _JOB_ITEM = re.compile(r"^/v1/gpu/jobs/[^/]+$")
-_JOB_EVENTS = re.compile(r"^/v1/gpu/jobs/[^/]+/events$")
+_JOB_EVENTS = re.compile(r"^/v1/gpu/jobs/[^/]+/events(?:/replay)?$")
+_JOB_RETRY = re.compile(r"^/v1/gpu/jobs/[^/]+/retry$")
 _ARTIFACT_ITEM = re.compile(r"^/v1/artifacts/[^/]+$")
 _PROJECT_ITEM = re.compile(r"^/v1/projects/[^/]+$")
 _PROJECT_DOCUMENT = re.compile(r"^/v1/projects/[^/]+/documents/[^/]+(?:/.*)?$")
 _PROJECT_CHAT = re.compile(r"^/v1/projects/[^/]+/chat(?:/.*)?$")
+_PROJECT_GENERATION = re.compile(r"^/v1/projects/[^/]+/generation(?:/.*)?$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,12 +168,16 @@ def classify_http_route(path: str) -> str:
         return exact[path]
     if _JOB_EVENTS.fullmatch(path):
         return "gpu_job_events"
+    if _JOB_RETRY.fullmatch(path):
+        return "gpu_job_retry"
     if _JOB_ITEM.fullmatch(path):
         return "gpu_job_item"
     if _ARTIFACT_ITEM.fullmatch(path):
         return "artifact_item"
     if _PROJECT_CHAT.fullmatch(path):
         return "project_chat"
+    if _PROJECT_GENERATION.fullmatch(path):
+        return "project_generation"
     if _PROJECT_ITEM.fullmatch(path):
         return "project_item"
     if _PROJECT_DOCUMENT.fullmatch(path):
@@ -188,6 +194,7 @@ def allowed_route_classes() -> frozenset[str]:
             "docs",
             "gpu_job_events",
             "gpu_job_item",
+            "gpu_job_retry",
             "gpu_jobs_collection",
             "gpu_runner",
             "health",
@@ -196,6 +203,7 @@ def allowed_route_classes() -> frozenset[str]:
             "project_item",
             "project_chat",
             "project_documents",
+            "project_generation",
             "project_import",
             "projects_collection",
             "session",

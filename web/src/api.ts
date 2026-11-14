@@ -1,16 +1,22 @@
 import type {
+  Approval,
   ApiErrorEnvelope,
   ChatConversation,
   ChatEventPage,
   ChatSubmission,
   DocumentState,
   DocumentType,
+  GenerationOverview,
+  Job,
+  JobEventPage,
+  JobPage,
   JsonObject,
   JsonValue,
   Project,
   ProjectDetail,
   ProjectPage,
   Revision,
+  RunnerSnapshot,
   Session,
 } from "./types";
 
@@ -207,5 +213,87 @@ export const studioApi = {
       `/v1/projects/${encodeURIComponent(projectId)}/chat/turns/${encodeURIComponent(turnId)}`,
       { method: "DELETE" },
     );
+  },
+  generation(projectId: string): Promise<GenerationOverview> {
+    return request<GenerationOverview>(
+      `/v1/projects/${encodeURIComponent(projectId)}/generation`,
+    );
+  },
+  proposeGenerationApproval(
+    projectId: string,
+    backendId: string,
+    requestChecksum: string,
+  ): Promise<Approval> {
+    return request<Approval>(
+      `/v1/projects/${encodeURIComponent(projectId)}/generation/approvals`,
+      {
+      method: "POST",
+      body: JSON.stringify({
+        backend_id: backendId,
+        request_checksum: requestChecksum,
+      }),
+      },
+    );
+  },
+  decideGenerationApproval(
+    projectId: string,
+    approvalId: string,
+    backendId: string,
+    requestChecksum: string,
+    approved: boolean,
+  ): Promise<Approval> {
+    return request<Approval>(
+      `/v1/projects/${encodeURIComponent(projectId)}/generation/approvals/${encodeURIComponent(approvalId)}/decision`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          backend_id: backendId,
+          request_checksum: requestChecksum,
+          approved,
+        }),
+      },
+    );
+  },
+  submitGeneration(
+    projectId: string,
+    approvalId: string,
+    backendId: string,
+    requestChecksum: string,
+  ): Promise<Job> {
+    return request<Job>(`/v1/projects/${encodeURIComponent(projectId)}/generation/jobs`, {
+      method: "POST",
+      body: JSON.stringify({
+        approval_id: approvalId,
+        backend_id: backendId,
+        request_checksum: requestChecksum,
+      }),
+    });
+  },
+  jobs(limit = 20, cursor?: string): Promise<JobPage> {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (cursor !== undefined) query.set("cursor", cursor);
+    return request<JobPage>(`/v1/gpu/jobs?${query.toString()}`);
+  },
+  job(jobId: string): Promise<Job> {
+    return request<Job>(`/v1/gpu/jobs/${encodeURIComponent(jobId)}`);
+  },
+  jobEvents(jobId: string, after = "0", limit = 50): Promise<JobEventPage> {
+    const query = new URLSearchParams({ after, limit: String(limit) });
+    return request<JobEventPage>(
+      `/v1/gpu/jobs/${encodeURIComponent(jobId)}/events/replay?${query.toString()}`,
+    );
+  },
+  cancelJob(jobId: string): Promise<Job> {
+    return request<Job>(`/v1/gpu/jobs/${encodeURIComponent(jobId)}`, {
+      method: "DELETE",
+    });
+  },
+  retryJob(jobId: string): Promise<Job> {
+    return request<Job>(`/v1/gpu/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: "POST",
+    });
+  },
+  runner(): Promise<RunnerSnapshot> {
+    return request<RunnerSnapshot>("/v1/gpu/runner");
   },
 };

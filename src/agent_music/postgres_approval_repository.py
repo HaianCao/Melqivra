@@ -136,6 +136,44 @@ class PostgresApprovalRepository(ApprovalRepository):
                 raise KeyError(approval_id)
             raise ValueError("Approval is already decided")
 
+    def get_for_user(self, *, approval_id: str, user_id: UserId) -> ApprovalRequest:
+        """Load one approval without disclosing another tenant's request."""
+
+        with self._pool.connection() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM approval_requests
+                WHERE approval_id = %s AND user_id = %s
+                """,
+                (approval_id, str(user_id)),
+            ).fetchone()
+        if row is None:
+            raise KeyError(approval_id)
+        return self._row_to_request(row)
+
+    def latest_for_action(
+        self,
+        *,
+        user_id: UserId,
+        project_id: ProjectId,
+        action: str,
+        risk: RiskClass,
+    ) -> ApprovalRequest | None:
+        """Return the newest exact approval proposal for one action."""
+
+        with self._pool.connection() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM approval_requests
+                WHERE user_id = %s AND project_id = %s
+                  AND action = %s AND risk_class = %s
+                ORDER BY created_at DESC, approval_id DESC
+                LIMIT 1
+                """,
+                (str(user_id), str(project_id), action, risk.value),
+            ).fetchone()
+        return self._row_to_request(row) if row is not None else None
+
     def approved_actions(self, *, user_id: UserId, project_id: ProjectId) -> frozenset[str]:
         """Return approved actions scoped to exactly one tenant project."""
 

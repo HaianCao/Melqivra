@@ -21,6 +21,15 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHttpException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from agent_music.agent_harness import ToolPolicyError
+from agent_music.approval_repository import (
+    ApprovalDecision,
+    ApprovalPolicyError,
+    ApprovalRepository,
+    ApprovalRequest,
+    RiskClass,
+)
+from agent_music.approval_repository_factory import build_approval_repository
 from agent_music.artifact_service import ArtifactReader
 from agent_music.authentication import (
     AuthenticationError,
@@ -40,6 +49,7 @@ from agent_music.chat_repository import (
 from agent_music.chat_repository_factory import build_chat_repository
 from agent_music.chat_service import ChatExecutor, ChatService
 from agent_music.config import HarnessSettings
+from agent_music.creative import CreativePlanningError, pin_accepted_contract
 from agent_music.domain import (
     ArtifactId,
     DocumentType,
@@ -51,6 +61,14 @@ from agent_music.domain import (
     RevisionId,
     UserId,
     validate_identifier,
+)
+from agent_music.generation import GenerationContractError, request_from_json, request_to_json
+from agent_music.generation_service import (
+    GenerationCandidate,
+    GenerationSubmissionService,
+    build_generation_candidates,
+    generation_approval_action,
+    generation_request_checksum,
 )
 from agent_music.job_store import (
     InvalidJobCursorError,
@@ -146,6 +164,73 @@ class JobEventResponse(BaseModel):
     job_state: str
     attempt_number: int
     created_at: float
+
+
+class JobEventPageResponse(BaseModel):
+    """Refresh-safe event replay page with the current job snapshot."""
+
+    job: JobResponse
+    items: list[JobEventResponse]
+    next_cursor: str | None
+
+
+class ApprovalResponse(BaseModel):
+    """Tenant-visible exact approval state."""
+
+    approval_id: str
+    action: str
+    risk: str
+    project_id: str
+    decision: str
+    created_at: float | None
+    decided_at: float | None
+
+
+class GenerationCandidateResponse(BaseModel):
+    """One exact backend request available for explicit approval."""
+
+    backend_id: str
+    backend_revision: str
+    release_status: str
+    note: str
+    model_ids: list[str]
+    license_ids: list[str]
+    request_checksum: str
+    request: dict[str, Any]
+    approval: ApprovalResponse | None
+
+
+class GenerationOverviewResponse(BaseModel):
+    """Accepted revision contract and every compatible exact backend request."""
+
+    project_id: str
+    contract_checksum: str
+    brief_revision_id: str
+    blueprint_revision_id: str
+    lyrics_revision_id: str | None
+    plan_revision_id: str
+    candidates: list[GenerationCandidateResponse]
+
+
+class GenerationCandidateRequest(BaseModel):
+    """Identify one exact server-compiled generation candidate."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend_id: str = Field(min_length=1, max_length=128)
+    request_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DecideGenerationApprovalRequest(GenerationCandidateRequest):
+    """Commit one explicit decision for an exact candidate."""
+
+    approved: bool
+
+
+class SubmitGenerationRequest(GenerationCandidateRequest):
+    """Submit one exact approved candidate through the durable queue."""
+
+    approval_id: str = Field(min_length=3, max_length=128)
 
 
 class ErrorDetail(BaseModel):
@@ -621,6 +706,35 @@ def _serialize_chat_event(event: ChatEvent) -> ChatEventResponse:
     )
 
 
+def _serialize_approval(approval: ApprovalRequest) -> ApprovalResponse:
+    return ApprovalResponse(
+        approval_id=approval.approval_id,
+        action=approval.action,
+        risk=approval.risk.value,
+        project_id=str(approval.project_id),
+        decision=approval.decision.value,
+        created_at=approval.created_at,
+        decided_at=approval.decided_at,
+    )
+
+
+def _serialize_generation_candidate(
+    candidate: GenerationCandidate,
+    approval: ApprovalRequest | None,
+) -> GenerationCandidateResponse:
+    return GenerationCandidateResponse(
+        backend_id=candidate.backend.backend_id,
+        backend_revision=candidate.backend.backend_revision,
+        release_status=candidate.backend.status.value,
+        note=candidate.backend.note,
+        model_ids=list(candidate.backend.model_ids),
+        license_ids=list(candidate.backend.license_ids),
+        request_checksum=candidate.request_checksum,
+        request=cast(dict[str, Any], request_to_json(candidate.request)),
+        approval=_serialize_approval(approval) if approval is not None else None,
+    )
+
+
 def create_app(
     settings: HarnessSettings | None = None,
     harness: GpuHarness | None = None,
@@ -631,6 +745,7 @@ def create_app(
     project_repository: ProjectRepository | None = None,
     chat_repository: ChatRepository | None = None,
     chat_executor: ChatExecutor | None = None,
+    approval_repository: ApprovalRepository | None = None,
 ) -> FastAPI:
     """Build an application with owned or explicitly injected service adapters."""
 
@@ -648,6 +763,8 @@ def create_app(
     owns_project_repository = project_repository is None
     resolved_chat_repository = chat_repository
     owns_chat_repository = chat_repository is None
+    resolved_approval_repository = approval_repository
+    owns_approval_repository = approval_repository is None
     resolved_chat_service = (
         ChatService(chat_repository, chat_executor) if chat_repository is not None else None
     )
@@ -655,11 +772,15 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal resolved_approval_repository
         nonlocal resolved_chat_repository, resolved_chat_service, resolved_project_repository
         app.state.harness = resolved_harness
         if resolved_project_repository is None:
             resolved_project_repository = build_project_repository(resolved_settings)
         app.state.project_repository = resolved_project_repository
+        if resolved_approval_repository is None:
+            resolved_approval_repository = build_approval_repository(resolved_settings)
+        app.state.approval_repository = resolved_approval_repository
         if resolved_chat_repository is None:
             resolved_chat_repository = build_chat_repository(resolved_settings)
         if resolved_chat_service is None:
@@ -687,7 +808,14 @@ def create_app(
                             if owns_project_repository and resolved_project_repository is not None:
                                 resolved_project_repository.close()
                         finally:
-                            resolved_rate_limiter.close()
+                            try:
+                                if (
+                                    owns_approval_repository
+                                    and resolved_approval_repository is not None
+                                ):
+                                    resolved_approval_repository.close()
+                            finally:
+                                resolved_rate_limiter.close()
 
     app = FastAPI(
         title="Melqivra Service API",
@@ -802,6 +930,18 @@ def create_app(
                 "Chat service is temporarily unavailable",
             )
         return service
+
+    def get_approval_repository(request: Request) -> ApprovalRepository:
+        repository = resolved_approval_repository
+        if repository is None:
+            repository = getattr(request.app.state, "approval_repository", None)
+        if repository is None:
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "approval_service_unavailable",
+                "Approval service is temporarily unavailable",
+            )
+        return repository
 
     def schedule_chat_execution(
         service: ChatService,
@@ -925,6 +1065,63 @@ def create_app(
                 "document_type": document_type.value,
                 "latest_working_revision_id": str(latest) if latest is not None else None,
             },
+        )
+
+    async def load_generation_candidates(
+        repository: ProjectRepository,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+    ) -> tuple[GenerationCandidate, ...]:
+        try:
+            return await asyncio.to_thread(
+                build_generation_candidates,
+                repository,
+                owner_id=owner_id,
+                project_id=project_id,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        except (CreativePlanningError, GenerationContractError, TypeError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "generation_contract_incomplete",
+                str(error),
+            ) from error
+
+    async def select_generation_candidate(
+        repository: ProjectRepository,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        backend_id: str,
+        request_checksum: str,
+    ) -> GenerationCandidate:
+        candidates = await load_generation_candidates(
+            repository,
+            owner_id=owner_id,
+            project_id=project_id,
+        )
+        for candidate in candidates:
+            if (
+                candidate.backend.backend_id == backend_id
+                and candidate.request_checksum == request_checksum
+            ):
+                return candidate
+        if any(candidate.backend.backend_id == backend_id for candidate in candidates):
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "generation_contract_stale",
+                "The accepted generation contract changed; review it again",
+            )
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "unsupported_generation_backend",
+            "The selected backend cannot execute the accepted generation contract",
         )
 
     PrincipalDependency = Annotated[Principal, Depends(get_principal)]
@@ -1577,6 +1774,232 @@ def create_app(
         )
 
     @app.get(
+        "/v1/projects/{project_id}/generation",
+        response_model=GenerationOverviewResponse,
+        responses={
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+        },
+    )
+    async def generation_overview(
+        project_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> GenerationOverviewResponse:
+        repository = get_project_repository(request)
+        resolved_project_id = ProjectId(project_id)
+        candidates = await load_generation_candidates(
+            repository,
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+        )
+        try:
+            contract = await asyncio.to_thread(
+                pin_accepted_contract,
+                repository,
+                owner_id=principal.user_id,
+                project_id=resolved_project_id,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "project_not_found",
+                "Project not found",
+            ) from None
+        except (CreativePlanningError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "generation_contract_incomplete",
+                str(error),
+            ) from error
+        approvals = get_approval_repository(request)
+        serialized: list[GenerationCandidateResponse] = []
+        for candidate in candidates:
+            approval = await asyncio.to_thread(
+                approvals.latest_for_action,
+                user_id=principal.user_id,
+                project_id=resolved_project_id,
+                action=generation_approval_action(candidate.request_checksum),
+                risk=RiskClass.GPU,
+            )
+            serialized.append(_serialize_generation_candidate(candidate, approval))
+        return GenerationOverviewResponse(
+            project_id=str(resolved_project_id),
+            contract_checksum=contract.checksum,
+            brief_revision_id=str(contract.brief_revision_id),
+            blueprint_revision_id=str(contract.blueprint_revision_id),
+            lyrics_revision_id=(
+                str(contract.lyrics_revision_id)
+                if contract.lyrics_revision_id is not None
+                else None
+            ),
+            plan_revision_id=str(contract.plan_revision_id),
+            candidates=serialized,
+        )
+
+    @app.post(
+        "/v1/projects/{project_id}/generation/approvals",
+        response_model=ApprovalResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def propose_generation_approval(
+        project_id: str,
+        body: GenerationCandidateRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ApprovalResponse:
+        resolved_project_id = ProjectId(project_id)
+        candidate = await select_generation_candidate(
+            get_project_repository(request),
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            backend_id=body.backend_id,
+            request_checksum=body.request_checksum,
+        )
+        service = GenerationSubmissionService(
+            get_approval_repository(request),
+            get_harness(request),
+        )
+        approval = await asyncio.to_thread(
+            service.propose_approval,
+            user_id=principal.user_id,
+            candidate=candidate,
+        )
+        return _serialize_approval(approval)
+
+    @app.post(
+        "/v1/projects/{project_id}/generation/approvals/{approval_id}/decision",
+        response_model=ApprovalResponse,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+        },
+    )
+    async def decide_generation_approval(
+        project_id: str,
+        approval_id: str,
+        body: DecideGenerationApprovalRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> ApprovalResponse:
+        resolved_project_id = ProjectId(project_id)
+        candidate = await select_generation_candidate(
+            get_project_repository(request),
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            backend_id=body.backend_id,
+            request_checksum=body.request_checksum,
+        )
+        approvals = get_approval_repository(request)
+        try:
+            current = await asyncio.to_thread(
+                approvals.get_for_user,
+                approval_id=approval_id,
+                user_id=principal.user_id,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "approval_not_found",
+                "Approval not found",
+            ) from None
+        if (
+            current.project_id != resolved_project_id
+            or current.action != generation_approval_action(candidate.request_checksum)
+            or current.risk is not RiskClass.GPU
+        ):
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "approval_not_found",
+                "Approval not found",
+            )
+        if current.decision is not ApprovalDecision.PENDING:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "approval_final",
+                "Approval is already decided",
+            )
+        try:
+            decided = await asyncio.to_thread(
+                approvals.decide,
+                approval_id=approval_id,
+                user_id=principal.user_id,
+                approved=body.approved,
+            )
+        except ValueError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "approval_final",
+                "Approval is already decided",
+            ) from error
+        return _serialize_approval(decided)
+
+    @app.post(
+        "/v1/projects/{project_id}/generation/jobs",
+        response_model=JobResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+            429: {"model": ErrorResponse},
+        },
+    )
+    async def submit_generation_job(
+        project_id: str,
+        body: SubmitGenerationRequest,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> JobResponse:
+        resolved_project_id = ProjectId(project_id)
+        candidate = await select_generation_candidate(
+            get_project_repository(request),
+            owner_id=principal.user_id,
+            project_id=resolved_project_id,
+            backend_id=body.backend_id,
+            request_checksum=body.request_checksum,
+        )
+        service = GenerationSubmissionService(
+            get_approval_repository(request),
+            get_harness(request),
+        )
+        try:
+            job = service.submit(
+                user_id=principal.user_id,
+                contract=candidate.contract,
+                request=candidate.request,
+                approval_id=body.approval_id,
+                idempotency_key=f"generation:{body.approval_id}",
+                max_active_jobs=resolved_settings.api_max_active_jobs_per_user,
+            )
+        except ToolPolicyError as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "generation_approval_required",
+                str(error),
+            ) from error
+        except UserJobQuotaExceededError as error:
+            raise ApiError(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "active_job_quota_exceeded",
+                "Active GPU job quota exceeded",
+            ) from error
+        return _serialize_job(get_harness(request), job)
+
+    @app.get(
         "/v1/operations/metrics",
         response_model=ServiceMetricsResponse,
         responses={401: {"model": ErrorResponse}, 429: {"model": ErrorResponse}},
@@ -1632,6 +2055,12 @@ def create_app(
         principal: PrincipalDependency,
     ) -> JobResponse:
         active = get_harness(request)
+        if body.kind == "music.generate":
+            raise ApiError(
+                status.HTTP_403_FORBIDDEN,
+                "generation_approval_required",
+                "Music generation must use the exact project approval workflow",
+            )
         payload_bytes = len(
             json.dumps(
                 body.payload,
@@ -1697,6 +2126,70 @@ def create_app(
         return JobPageResponse(
             items=[_serialize_job(active, job) for job in page.items],
             next_cursor=page.next_cursor,
+        )
+
+    @app.get(
+        "/v1/gpu/jobs/{job_id}/events/replay",
+        response_model=JobEventPageResponse,
+        responses={
+            400: {"model": ErrorResponse},
+            401: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+        },
+    )
+    async def replay_job_events(
+        job_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+        after: str | None = None,
+        limit: Annotated[int | None, Query(ge=1)] = None,
+    ) -> JobEventPageResponse:
+        page_limit = limit or min(50, resolved_settings.api_sse_batch_size)
+        if page_limit > resolved_settings.api_sse_batch_size:
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_page_size",
+                "Requested event page size exceeds the configured maximum",
+            )
+        after_sequence = _parse_event_cursor(after)
+        active = get_harness(request)
+        user_id = str(principal.user_id)
+        try:
+            job = active.get_job_for_user(user_id=user_id, job_id=job_id)
+            events = active.store.list_events_for_user(
+                user_id=user_id,
+                job_id=job_id,
+                after_sequence=after_sequence,
+                limit=page_limit,
+            )
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "job_not_found",
+                "Job not found",
+            ) from None
+        except InvalidJobEventCursorError as error:
+            raise ApiError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_event_cursor",
+                "Job event cursor is invalid",
+            ) from error
+        next_cursor = str(events[-1].sequence) if len(events) == page_limit else None
+        return JobEventPageResponse(
+            job=_serialize_job(active, job),
+            items=[
+                JobEventResponse(
+                    job_id=event.job_id,
+                    sequence=event.sequence,
+                    event_type=event.event_type,
+                    payload=event.payload,
+                    job_state=event.job_state.value,
+                    attempt_number=event.attempt_number,
+                    created_at=event.created_at,
+                )
+                for event in events
+            ],
+            next_cursor=next_cursor,
         )
 
     @app.get(
@@ -1875,6 +2368,90 @@ def create_app(
                 "Job not found",
             ) from None
         return _serialize_job(active, job)
+
+    @app.post(
+        "/v1/gpu/jobs/{job_id}/retry",
+        response_model=JobResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+        responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            429: {"model": ErrorResponse},
+        },
+    )
+    async def retry_job(
+        job_id: str,
+        request: Request,
+        principal: PrincipalDependency,
+    ) -> JobResponse:
+        active = get_harness(request)
+        user_id = str(principal.user_id)
+        try:
+            source = active.get_job_for_user(user_id=user_id, job_id=job_id)
+        except KeyError:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                "job_not_found",
+                "Job not found",
+            ) from None
+        if source.kind != "music.generate":
+            raise ApiError(
+                status.HTTP_403_FORBIDDEN,
+                "job_retry_not_supported",
+                "Only approval-bound generation jobs can be retried here",
+            )
+        generation_payload = source.payload.get("generation_request")
+        approval_id = source.payload.get("approval_id")
+        stored_checksum = source.payload.get("generation_request_checksum")
+        try:
+            if not isinstance(generation_payload, dict):
+                raise GenerationContractError("Generation request is unavailable")
+            generation_request = request_from_json(generation_payload)
+            exact_checksum = generation_request_checksum(generation_request)
+            if not isinstance(approval_id, str) or stored_checksum != exact_checksum:
+                raise GenerationContractError("Generation approval binding is invalid")
+            get_approval_repository(request).require_approved(
+                approval_id=approval_id,
+                user_id=principal.user_id,
+                project_id=generation_request.project_id,
+                action=generation_approval_action(exact_checksum),
+                risk=RiskClass.GPU,
+            )
+        except (ApprovalPolicyError, GenerationContractError, TypeError, ValueError) as error:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "generation_approval_required",
+                "The original exact generation approval is unavailable",
+            ) from error
+        if source.state not in {
+            JobState.FAILED,
+            JobState.CANCELLED,
+            JobState.DEAD_LETTERED,
+        }:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "job_not_retryable",
+                "Only failed, cancelled, or dead-lettered jobs can be retried",
+            )
+        payload = dict(source.payload)
+        payload["retry_of_job_id"] = source.id
+        try:
+            retried = active.enqueue(
+                user_id=user_id,
+                kind=source.kind,
+                payload=payload,
+                idempotency_key=f"retry:{source.id}",
+                max_active_jobs=resolved_settings.api_max_active_jobs_per_user,
+            )
+        except UserJobQuotaExceededError as error:
+            raise ApiError(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "active_job_quota_exceeded",
+                "Active GPU job quota exceeded",
+            ) from error
+        return _serialize_job(active, retried)
 
     def service_openapi() -> dict[str, Any]:
         if app.openapi_schema is not None:

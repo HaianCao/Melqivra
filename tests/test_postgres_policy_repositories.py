@@ -108,6 +108,22 @@ class PostgresPolicyRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(ApprovalDecision.APPROVED, decided.decision)
         self.assertEqual(
+            decided,
+            self.approvals.get_for_user(
+                approval_id=request.approval_id,
+                user_id=self.alice,
+            ),
+        )
+        self.assertEqual(
+            decided,
+            self.approvals.latest_for_action(
+                user_id=self.alice,
+                project_id=self.project_id,
+                action=request.action,
+                risk=request.risk,
+            ),
+        )
+        self.assertEqual(
             frozenset({request.action}),
             self.approvals.approved_actions(
                 user_id=self.alice,

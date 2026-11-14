@@ -98,6 +98,99 @@ export interface ChatSubmission {
   replayed: boolean;
 }
 
+export type ApprovalDecision = "pending" | "approved" | "rejected";
+
+export interface Approval {
+  approval_id: string;
+  action: string;
+  risk: string;
+  project_id: string;
+  decision: ApprovalDecision;
+  created_at: number | null;
+  decided_at: number | null;
+}
+
+export interface GenerationCandidate {
+  backend_id: string;
+  backend_revision: string;
+  release_status: string;
+  note: string;
+  model_ids: string[];
+  license_ids: string[];
+  request_checksum: string;
+  request: JsonObject;
+  approval: Approval | null;
+}
+
+export interface GenerationOverview {
+  project_id: string;
+  contract_checksum: string;
+  brief_revision_id: string;
+  blueprint_revision_id: string;
+  lyrics_revision_id: string | null;
+  plan_revision_id: string;
+  candidates: GenerationCandidate[];
+}
+
+export type JobState =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "dead_lettered";
+
+export interface Job {
+  id: string;
+  user_id: string;
+  kind: string;
+  payload: JsonObject;
+  state: JobState;
+  created_at: number;
+  updated_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+  result: JsonObject | null;
+  error: string | null;
+  cancel_requested: boolean;
+  attempt_count: number;
+  max_attempts: number;
+  queue_position: number | null;
+}
+
+export interface JobPage {
+  items: Job[];
+  next_cursor: string | null;
+}
+
+export interface JobEvent {
+  job_id: string;
+  sequence: number;
+  event_type: string;
+  payload: JsonObject;
+  job_state: JobState;
+  attempt_number: number;
+  created_at: number;
+}
+
+export interface JobEventPage {
+  job: Job;
+  items: JobEvent[];
+  next_cursor: string | null;
+}
+
+export interface RunnerSnapshot {
+  state: string;
+  session_name: string | null;
+  current_job_id: string | null;
+  last_activity_at: number | null;
+  idle_deadline_at: number | null;
+  strategy: string;
+  idle_timeout_seconds: number;
+  max_concurrency: number;
+  worker_mode: string;
+}
+
 export interface ApiErrorEnvelope {
   error: {
     code: string;
