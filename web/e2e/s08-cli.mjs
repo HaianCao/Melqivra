@@ -248,7 +248,9 @@ async function runAxe(page, label) {
 async function inspectChatLayout(page) {
   return page.evaluate(() => {
     const chat = document.querySelector(".chat-scroll");
+    const conversation = document.querySelector(".conversation");
     if (!(chat instanceof HTMLElement)) throw new Error("Chat scroll container is unavailable");
+    if (!(conversation instanceof HTMLElement)) throw new Error("Conversation container is unavailable");
     return {
       viewportWidth: window.innerWidth,
       documentScrollWidth: document.documentElement.scrollWidth,
@@ -257,6 +259,7 @@ async function inspectChatLayout(page) {
       chatClientWidth: chat.clientWidth,
       chatScrollWidth: chat.scrollWidth,
       chatOverflowX: getComputedStyle(chat).overflowX,
+      conversationClientWidth: conversation.clientWidth,
     };
   });
 }
@@ -288,7 +291,10 @@ async function main() {
       "--state-root",
       stateRoot,
     ],
-    { cwd: repositoryRoot },
+    {
+      cwd: repositoryRoot,
+      env: { ...process.env, API_RATE_LIMIT_REQUESTS: "1000" },
+    },
   );
   const vite = startProcess(
     "Vite preview",
@@ -344,11 +350,21 @@ async function main() {
     await page.getByLabel("New project title").fill(lifecycleTitle);
     await page.getByLabel("New project title").press("Enter");
     await page.getByRole("heading", { name: lifecycleTitle, exact: true }).waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: `Rename ${lifecycleTitle}`, exact: true }).count(),
+      0,
+    );
+    await page
+      .getByRole("button", { name: `Project actions for ${lifecycleTitle}`, exact: true })
+      .click();
     await page.getByRole("button", { name: `Rename ${lifecycleTitle}`, exact: true }).click();
     const renamedLifecycleTitle = `${lifecycleTitle} renamed`;
     await page.getByLabel("Project title", { exact: true }).fill(renamedLifecycleTitle);
     await page.getByRole("button", { name: "Save name", exact: true }).click();
     await page.getByRole("heading", { name: renamedLifecycleTitle, exact: true }).waitFor();
+    await page
+      .getByRole("button", { name: `Project actions for ${renamedLifecycleTitle}`, exact: true })
+      .click();
     await page
       .getByRole("button", { name: `Delete ${renamedLifecycleTitle}`, exact: true })
       .click();
@@ -357,6 +373,9 @@ async function main() {
       await page.getByRole("heading", { name: renamedLifecycleTitle, exact: true }).count(),
       1,
     );
+    await page
+      .getByRole("button", { name: `Project actions for ${renamedLifecycleTitle}`, exact: true })
+      .click();
     await page
       .getByRole("button", { name: `Delete ${renamedLifecycleTitle}`, exact: true })
       .click();
@@ -387,6 +406,16 @@ async function main() {
     assert.equal(desktopChatLayout.chatScrollWidth <= desktopChatLayout.chatClientWidth + 1, true);
     assert.equal(desktopChatLayout.bodyScrollHeight <= desktopChatLayout.viewportHeight + 1, true);
     assert.equal(desktopChatLayout.chatOverflowX, "hidden");
+    await page.getByRole("button", { name: "Collapse project workspace", exact: true }).click();
+    await page.getByRole("button", { name: "Collapse take library", exact: true }).click();
+    const focusedChatLayout = await inspectChatLayout(page);
+    assert.equal(
+      focusedChatLayout.conversationClientWidth > desktopChatLayout.conversationClientWidth,
+      true,
+      `collapsed panels did not enlarge chat: ${JSON.stringify({ desktopChatLayout, focusedChatLayout })}`,
+    );
+    await page.getByRole("button", { name: "Open project workspace", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Open take library", exact: true }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     const narrowChatLayout = await inspectChatLayout(page);
     assert.equal(narrowChatLayout.documentScrollWidth <= narrowChatLayout.viewportWidth + 1, true);
@@ -432,6 +461,7 @@ async function main() {
       });
     }
 
+    await page.getByRole("button", { name: "Open take library", exact: true }).click();
     await page.getByRole("button", { name: "Refresh takes", exact: true }).click();
     await page.getByRole("heading", { name: "2 playable takes", exact: true }).waitFor();
     await page.locator("audio").nth(1).waitFor();
@@ -752,6 +782,9 @@ async function main() {
       keyboard_navigation: "passed",
       chat_to_revision_flow: "passed",
       project_rename_delete: "passed",
+      project_action_menu: "passed",
+      collapsible_project_workspace: "passed",
+      right_side_take_library: "passed",
       markdown_rendering: "passed",
       chat_viewport_pinned: "passed",
       exact_approval_and_generation: "passed",
