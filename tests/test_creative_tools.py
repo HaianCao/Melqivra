@@ -9,7 +9,14 @@ from pathlib import Path
 from agent_music.agent_harness import ToolCall, ToolContext, ToolPolicyError, ToolRegistry
 from agent_music.creative import BriefRequest, LyricsRights, build_brief, plan_blueprint
 from agent_music.creative_tools import CreativeToolService
-from agent_music.domain import DocumentId, JsonObject, ProjectId, UserId, to_json_object
+from agent_music.domain import (
+    DocumentId,
+    DocumentType,
+    JsonObject,
+    ProjectId,
+    UserId,
+    to_json_object,
+)
 from agent_music.project_repository import SqliteProjectRepository
 
 
@@ -96,21 +103,59 @@ class CreativeToolServiceTests(unittest.TestCase):
             ),
         )
         lyrics_payload = continued["lyrics"]
+        self.assertEqual(
+            0,
+            len(
+                self.repository.get_index(
+                    owner_id=self.owner, project_id=self.project_id
+                ).selections
+            ),
+        )
+        assert isinstance(brief_payload, dict)
+        assert isinstance(blueprint_payload, dict)
+        assert isinstance(lyrics_payload, dict)
+        brief_revision = self.repository.commit_revision(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            document_type=DocumentType.BRIEF,
+            payload=brief_payload,
+            expected_working_revision_id=None,
+            actor="test",
+            reason="pin brief",
+        )
+        blueprint_revision = self.repository.commit_revision(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            document_type=DocumentType.BLUEPRINT,
+            payload=blueprint_payload,
+            expected_working_revision_id=None,
+            actor="test",
+            reason="pin blueprint",
+        )
+        lyrics_revision = self.repository.commit_revision(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            document_type=DocumentType.LYRICS,
+            payload=lyrics_payload,
+            expected_working_revision_id=None,
+            actor="test",
+            reason="pin lyrics",
+        )
         compile_arguments: JsonObject = {
             "document_id": "doc_plan",
-            "brief_revision_id": "rev_brief",
-            "blueprint_revision_id": "rev_blueprint",
-            "lyrics_revision_id": "rev_lyrics",
-            "brief": brief_payload,
-            "blueprint": blueprint_payload,
-            "lyrics": lyrics_payload,
+            "brief_revision_id": str(brief_revision.id),
+            "blueprint_revision_id": str(blueprint_revision.id),
+            "lyrics_revision_id": str(lyrics_revision.id),
+            "brief": {"id": "planner_echo_is_ignored"},
+            "blueprint": {"id": "planner_echo_is_ignored"},
+            "lyrics": {"id": "planner_echo_is_ignored"},
             "operation": "text_to_music",
             "take_count": 2,
             "base_seed": 7,
             "capabilities": {
-                "operations": ["text_to_music"],
+                "operations": "text_to_music",
                 "max_duration_seconds": 240.0,
-                "supported_languages": ["vi"],
+                "supported_languages": "vi",
                 "supports_vocals": True,
             },
         }
@@ -130,7 +175,7 @@ class CreativeToolServiceTests(unittest.TestCase):
         self.assertIsInstance(approval_view, str)
         self.assertIn("2 takes", str(approval_view))
         self.assertEqual(
-            0,
+            3,
             len(
                 self.repository.get_index(
                     owner_id=self.owner, project_id=self.project_id
@@ -145,6 +190,195 @@ class CreativeToolServiceTests(unittest.TestCase):
         parameters = brief_schema["function"]["parameters"]  # type: ignore[index]
         self.assertFalse(parameters["additionalProperties"])  # type: ignore[index]
         self.assertIn("concept", parameters["required"])  # type: ignore[index]
+
+    def test_brief_normalizes_integer_form_tempo_from_planner(self) -> None:
+        result = self.registry.invoke(
+            self.context,
+            ToolCall(
+                "brief_string_tempo",
+                "creative.brief.propose",
+                {
+                    "document_id": "doc_brief_string_tempo",
+                    "concept": "Energetic Vietnamese pop",
+                    "audience": "general",
+                    "language": "vi",
+                    "genres": ["pop"],
+                    "moods": ["energetic"],
+                    "tempo_bpm": "128",
+                    "duration_seconds": 180,
+                    "vocal": "lead",
+                    "lyrics_rights": "original",
+                },
+            ),
+        )
+        brief = result["brief"]
+        self.assertIsInstance(brief, dict)
+        assert isinstance(brief, dict)
+        self.assertEqual(128, brief["tempo_bpm"])
+        self.assertEqual("generated_original", brief["lyrics_rights"])
+
+    def test_original_alias_does_not_claim_rights_for_user_lyrics(self) -> None:
+        with self.assertRaises(ToolPolicyError):
+            self.registry.invoke(
+                self.context,
+                ToolCall(
+                    "brief_ambiguous_rights",
+                    "creative.brief.propose",
+                    {
+                        "document_id": "doc_brief_ambiguous_rights",
+                        "concept": "User lyric draft",
+                        "audience": "general",
+                        "language": "vi",
+                        "genres": ["pop"],
+                        "moods": ["energetic"],
+                        "duration_seconds": 180,
+                        "vocal": "lead",
+                        "user_lyrics": "Private user-authored line",
+                        "lyrics_rights": "original",
+                    },
+                ),
+            )
+
+    def test_creative_tools_hydrate_working_documents_and_ignore_reserved_candidate_key(
+        self,
+    ) -> None:
+        brief = build_brief(
+            DocumentId("doc_authoritative_brief"),
+            BriefRequest(
+                concept="Sôi động và tích cực",
+                audience="general",
+                language="vi",
+                genres=("dance-pop",),
+                moods=("energetic",),
+                tempo_bpm=128,
+                duration_seconds=180.0,
+                vocal="lead",
+                lyrics_rights=LyricsRights.GENERATED_ORIGINAL,
+            ),
+        )
+        brief_revision = self.repository.commit_revision(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            document_type=DocumentType.BRIEF,
+            payload=to_json_object(brief),
+            expected_working_revision_id=None,
+            actor="test",
+            reason="authoritative brief",
+        )
+        blueprint = plan_blueprint(DocumentId("doc_authoritative_blueprint"), brief)
+        self.repository.commit_revision(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            document_type=DocumentType.BLUEPRINT,
+            payload=to_json_object(blueprint),
+            expected_working_revision_id=None,
+            actor="test",
+            reason="authoritative blueprint",
+        )
+
+        proposed_blueprint = self.registry.invoke(
+            self.context,
+            ToolCall(
+                "authoritative_blueprint",
+                "creative.blueprint.propose",
+                {
+                    "document_id": "doc_next_blueprint",
+                    "brief": {"id": ""},
+                },
+            ),
+        )["blueprint"]
+        self.assertIsInstance(proposed_blueprint, dict)
+
+        first_section = str(blueprint.sections[0].id)
+        lyrics = self.registry.invoke(
+            self.context,
+            ToolCall(
+                "authoritative_lyrics",
+                "creative.lyrics.propose",
+                {
+                    "document_id": "doc_authoritative_lyrics",
+                    "brief": {"id": ""},
+                    "blueprint": {"id": ""},
+                    "candidates": {
+                        first_section: ["Ta cùng bật sáng đêm nay"],
+                        "locked_sections": [first_section],
+                    },
+                },
+            ),
+        )["lyrics"]
+        self.assertIsInstance(lyrics, dict)
+        assert isinstance(lyrics, dict)
+        lines = lyrics["lines"]
+        self.assertIsInstance(lines, list)
+        assert isinstance(lines, list)
+        self.assertEqual("Ta cùng bật sáng đêm nay", lines[0]["text"])
+        self.assertFalse(lines[0]["locked"])
+        self.assertIsNotNone(brief_revision.id)
+
+        with self.assertRaises(ToolPolicyError):
+            self.registry.invoke(
+                self.context,
+                ToolCall(
+                    "unknown_candidate",
+                    "creative.lyrics.propose",
+                    {
+                        "document_id": "doc_invalid_lyrics",
+                        "candidates": {"unexpected": ["Không hợp lệ"]},
+                    },
+                ),
+            )
+
+    def test_dependent_proposals_repair_only_missing_structural_document_ids(self) -> None:
+        brief = build_brief(
+            DocumentId("doc_source_brief"),
+            BriefRequest(
+                concept="Đêm hội thành phố",
+                audience="general",
+                language="vi",
+                genres=("dance-pop",),
+                moods=("energetic",),
+                tempo_bpm=126,
+                duration_seconds=150.0,
+                vocal="lead",
+                lyrics_rights=LyricsRights.GENERATED_ORIGINAL,
+            ),
+        )
+        brief_payload = to_json_object(brief)
+        brief_payload["id"] = ""
+        proposed_blueprint = self.registry.invoke(
+            self.context,
+            ToolCall(
+                "fallback_blueprint",
+                "creative.blueprint.propose",
+                {
+                    "document_id": "doc_fallback_blueprint",
+                    "brief": brief_payload,
+                },
+            ),
+        )["blueprint"]
+        self.assertIsInstance(proposed_blueprint, dict)
+        assert isinstance(proposed_blueprint, dict)
+        proposed_blueprint["id"] = ""
+        section_ids = [
+            section["id"] for section in proposed_blueprint["sections"] if isinstance(section, dict)
+        ]
+        result = self.registry.invoke(
+            self.context,
+            ToolCall(
+                "fallback_lyrics",
+                "creative.lyrics.propose",
+                {
+                    "document_id": "doc_fallback_lyrics",
+                    "brief": brief_payload,
+                    "blueprint": proposed_blueprint,
+                    "candidates": {
+                        str(section_ids[0]): "Mình cùng cháy sáng đêm nay",
+                        "locked_sections": [str(section_ids[0])],
+                    },
+                },
+            ),
+        )
+        self.assertIsInstance(result["lyrics"], dict)
 
     def test_tools_reject_cross_tenant_and_unsafe_identity(self) -> None:
         arguments: JsonObject = {

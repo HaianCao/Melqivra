@@ -1,0 +1,45 @@
+{
+  "configured_planner_e2e": {
+    "final_event": "text",
+    "outcome": "passed",
+    "planner_correction_observed": true,
+    "revision_families": [
+      "brief",
+      "blueprint",
+      "lyrics",
+      "generation_plan"
+    ],
+    "tool_sequence": [
+      "project.read",
+      "creative.brief.propose",
+      "brief.edit",
+      "creative.blueprint.propose",
+      "blueprint.edit",
+      "creative.lyrics.propose",
+      "lyrics.edit",
+      "creative.plan.compile",
+      "generation_plan.edit"
+    ]
+  },
+  "limits": {
+    "chat_lease_seconds": 300,
+    "max_seconds": 240,
+    "max_tool_calls": 24,
+    "max_turns": 16
+  },
+  "quality_gate": {
+    "critical_coverage_percent": 87,
+    "expected_skips": 45,
+    "mypy_source_files": 115,
+    "python_passed": 346,
+    "python_tests_discovered": 391,
+    "web_tests_passed": 14
+  },
+  "scope": {
+    "audio_generation": false,
+    "gpu_activity": false,
+    "planner_only": true,
+    "temporary_state_removed": true
+  },
+  "status": "passed"
+}

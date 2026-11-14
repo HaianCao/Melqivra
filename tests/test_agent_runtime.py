@@ -79,6 +79,78 @@ class AgentRuntimeTests(unittest.TestCase):
             tuple(event.kind for event in events),
         )
 
+    def test_read_with_null_revision_is_a_result_not_a_diff(self) -> None:
+        registry = ToolRegistry()
+        registry.register(
+            ToolDefinition(
+                "brief.read",
+                "read",
+                {"type": "object"},
+                lambda context, arguments: {"revision_id": None, "payload": None},
+                lambda context, arguments: True,
+            )
+        )
+        events = tuple(
+            AgentHarness(
+                _Replies(
+                    (
+                        PlannerReply("", (ToolCall("read", "brief.read", {}),)),
+                        PlannerReply("done"),
+                    )
+                ),
+                registry,
+            ).run_stream(
+                ToolContext(UserId("usr_one"), ProjectId("prj_one"), "agent"),
+                [Message(Role.USER, "plan")],
+            )
+        )
+        self.assertEqual(
+            (EventKind.PROPOSAL, EventKind.RESULT, EventKind.TEXT),
+            tuple(event.kind for event in events),
+        )
+
+    def test_validation_detail_is_returned_only_to_the_planner(self) -> None:
+        class CorrectingPlanner:
+            calls = 0
+
+            def complete(
+                self, messages: Sequence[Message], tools: Sequence[JsonObject]
+            ) -> PlannerReply:
+                self.calls += 1
+                if self.calls == 1:
+                    return PlannerReply("", (ToolCall("invalid", "creative.brief.propose", {}),))
+                self.assert_tool_feedback(messages[-1])
+                return PlannerReply("corrected")
+
+            @staticmethod
+            def assert_tool_feedback(message: Message) -> None:
+                if "tempo_bpm must be an integer" not in message.content:
+                    raise AssertionError("Planner did not receive validation detail")
+
+        registry = ToolRegistry()
+
+        def invalid_handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
+            raise TypeError("tempo_bpm must be an integer")
+
+        registry.register(
+            ToolDefinition(
+                "creative.brief.propose",
+                "brief",
+                {"type": "object"},
+                invalid_handler,
+                lambda context, arguments: True,
+            )
+        )
+        events = tuple(
+            AgentHarness(CorrectingPlanner(), registry).run_stream(
+                ToolContext(UserId("usr_one"), ProjectId("prj_one"), "agent"),
+                [Message(Role.USER, "plan")],
+            )
+        )
+        warning = next(event for event in events if event.kind is EventKind.WARNING)
+        self.assertEqual("Tool arguments are invalid", warning.data["error"])
+        self.assertEqual(EventKind.TEXT, events[-1].kind)
+
     def test_stream_classifies_approval_warning_and_repeated_error(self) -> None:
         registry = ToolRegistry()
         registry.register(

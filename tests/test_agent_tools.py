@@ -13,6 +13,22 @@ from agent_music.project_repository import SqliteProjectRepository
 
 
 class ProjectToolServiceTests(unittest.TestCase):
+    @staticmethod
+    def _lyrics_payload(text: str) -> dict[str, object]:
+        return {
+            "id": "doc_lyrics",
+            "language": "vi",
+            "lines": [
+                {
+                    "id": "lin_chorus_1_01",
+                    "section_id": "sec_chorus_1",
+                    "text": text,
+                    "locked": False,
+                }
+            ],
+            "source_rights": "generated_original",
+        }
+
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.repository = SqliteProjectRepository(Path(self.temporary.name) / "projects.db")
@@ -28,7 +44,7 @@ class ProjectToolServiceTests(unittest.TestCase):
             owner_id=self.owner,
             project_id=self.project_id,
             document_type=DocumentType.LYRICS,
-            payload={"chorus": "old", "locked": ["verse"]},
+            payload=self._lyrics_payload("old"),
             expected_working_revision_id=None,
             actor="user",
             reason="initial",
@@ -61,7 +77,7 @@ class ProjectToolServiceTests(unittest.TestCase):
                 {
                     "expected_parent_id": str(self.first.id),
                     "reason": "rewrite chorus",
-                    "payload": {"chorus": "new", "locked": ["verse"]},
+                    "payload": self._lyrics_payload("new"),
                 },
             ),
         )
@@ -96,7 +112,7 @@ class ProjectToolServiceTests(unittest.TestCase):
                 {
                     "expected_parent_id": str(second_id),
                     "reason": "try another chorus",
-                    "payload": {"chorus": "third", "locked": ["verse"]},
+                    "payload": self._lyrics_payload("third"),
                 },
             ),
         )
@@ -139,7 +155,9 @@ class ProjectToolServiceTests(unittest.TestCase):
         )
         self.assertEqual(
             "old",
-            self.registry.invoke(context, ToolCall("l", "lyrics.read", {}))["payload"]["chorus"],
+            self.registry.invoke(context, ToolCall("l", "lyrics.read", {}))["payload"]["lines"][0][
+                "text"
+            ],
         )
         self.assertEqual(
             1, len(self.registry.invoke(context, ToolCall("t", "takes.list", {}))["items"])
@@ -183,6 +201,60 @@ class ProjectToolServiceTests(unittest.TestCase):
             document_type=DocumentType.LYRICS,
         )
         self.assertEqual(before, after)
+
+    def test_edit_normalizes_null_sentinel_and_classifies_stale_parent(self) -> None:
+        brief_payload = {
+            "concept": "Energetic Vietnamese pop",
+            "audience": "general",
+            "language": "vi",
+            "genres": ["pop"],
+            "moods": ["energetic"],
+            "tempo_bpm": 128,
+            "duration_seconds": 180.0,
+            "vocal": "lead",
+            "references": [],
+            "exclusions": [],
+            "user_lyrics": None,
+            "lyrics_rights": "generated_original",
+            "style_description": "bright dance-pop",
+        }
+        created = self.registry.invoke(
+            ToolContext(self.owner, self.project_id, "agent"),
+            ToolCall(
+                "brief_null_sentinel",
+                "brief.edit",
+                {
+                    "expected_parent_id": "none",
+                    "reason": "create energetic brief",
+                    "payload": brief_payload,
+                },
+            ),
+        )
+        self.assertIsInstance(created["revision_id"], str)
+        created_revision = self.repository.get_revision(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            revision_id=RevisionId(str(created["revision_id"])),
+        )
+        self.assertEqual(
+            "doc_brief",
+            self.repository.revision_payload(created_revision)["id"],
+        )
+
+        with self.assertRaises(ToolPolicyError) as raised:
+            self.registry.invoke(
+                ToolContext(self.owner, self.project_id, "agent"),
+                ToolCall(
+                    "brief_stale_parent",
+                    "brief.edit",
+                    {
+                        "expected_parent_id": "null",
+                        "reason": "stale retry",
+                        "payload": brief_payload,
+                    },
+                ),
+            )
+        self.assertIn("current working revision", raised.exception.planner_detail or "")
 
 
 if __name__ == "__main__":

@@ -24,10 +24,14 @@ from agent_music.creative import (
     restructure_lyrics,
 )
 from agent_music.domain import (
+    Blueprint,
+    Brief,
     DocumentId,
+    DocumentType,
     JsonObject,
     JsonValue,
     LyricLineId,
+    Lyrics,
     RevisionId,
     SectionId,
     to_json_object,
@@ -44,6 +48,10 @@ class CreativeToolService:
     def register(self, registry: ToolRegistry) -> None:
         document: JsonObject = {"type": "object"}
         string_list: JsonObject = {"type": "array", "items": {"type": "string"}}
+        section_lines: JsonObject = {
+            "type": "object",
+            "additionalProperties": string_list,
+        }
         self._register(
             registry,
             "creative.brief.propose",
@@ -61,7 +69,10 @@ class CreativeToolService:
                 "references": string_list,
                 "exclusions": string_list,
                 "user_lyrics": {"type": ["string", "null"]},
-                "lyrics_rights": {"type": "string"},
+                "lyrics_rights": {
+                    "type": "string",
+                    "enum": [item.value for item in LyricsRights],
+                },
                 "style_description": {"type": "string"},
                 "protected_identities": string_list,
             },
@@ -80,23 +91,23 @@ class CreativeToolService:
         self._register(
             registry,
             "creative.blueprint.propose",
-            "Plan a duration-balanced blueprint.",
+            "Plan a duration-balanced blueprint from the current brief revision.",
             {"document_id": {"type": "string"}, "brief": document},
-            ("document_id", "brief"),
+            ("document_id",),
             self._blueprint,
         )
         self._register(
             registry,
             "creative.lyrics.propose",
-            "Structure proposed lyrics with stable IDs.",
+            "Structure proposed lyrics with stable IDs from current project revisions.",
             {
                 "document_id": {"type": "string"},
                 "brief": document,
                 "blueprint": document,
-                "candidates": document,
+                "candidates": section_lines,
                 "locked_sections": string_list,
             },
-            ("document_id", "brief", "blueprint", "candidates"),
+            ("document_id", "candidates"),
             self._lyrics,
         )
         for name, description, payload_name, handler in (
@@ -137,6 +148,15 @@ class CreativeToolService:
             ("lyrics",),
             self._critique,
         )
+        capabilities_schema = _object_schema(
+            {
+                "operations": string_list,
+                "max_duration_seconds": {"type": "number"},
+                "supported_languages": string_list,
+                "supports_vocals": {"type": "boolean"},
+            },
+            ("operations", "max_duration_seconds", "supported_languages"),
+        )
         compile_properties: JsonObject = {
             "document_id": {"type": "string"},
             "brief_revision_id": {"type": "string"},
@@ -148,14 +168,12 @@ class CreativeToolService:
             "operation": {"type": "string"},
             "take_count": {"type": "integer", "minimum": 2, "maximum": 4},
             "base_seed": {"type": "integer"},
-            "capabilities": document,
+            "capabilities": capabilities_schema,
         }
         compile_required = (
             "document_id",
             "brief_revision_id",
             "blueprint_revision_id",
-            "brief",
-            "blueprint",
             "operation",
             "take_count",
             "base_seed",
@@ -208,6 +226,7 @@ class CreativeToolService:
         return True
 
     def _brief(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
+        user_lyrics = _optional_string(arguments, "user_lyrics")
         request = BriefRequest(
             concept=_string(arguments, "concept"),
             audience=_string(arguments, "audience"),
@@ -219,8 +238,8 @@ class CreativeToolService:
             vocal=_string(arguments, "vocal"),
             references=_strings(arguments, "references", required=False),
             exclusions=_strings(arguments, "exclusions", required=False),
-            user_lyrics=_optional_string(arguments, "user_lyrics"),
-            lyrics_rights=LyricsRights(str(arguments.get("lyrics_rights", "unknown"))),
+            user_lyrics=user_lyrics,
+            lyrics_rights=_lyrics_rights(arguments, user_lyrics),
             style_description=_optional_string(arguments, "style_description") or "",
             protected_identities=_strings(arguments, "protected_identities", required=False),
         )
@@ -228,7 +247,15 @@ class CreativeToolService:
         return {"brief": to_json_object(brief)}
 
     def _blueprint(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
-        brief = brief_from_json(_object(arguments, "brief"))
+        brief = brief_from_json(
+            self._working_or_argument_payload(
+                context,
+                arguments,
+                document_type=DocumentType.BRIEF,
+                argument_name="brief",
+                fallback_document_id=DocumentId("doc_brief"),
+            )
+        )
         blueprint = plan_blueprint(
             DocumentId(_string(arguments, "document_id")),
             brief,
@@ -236,11 +263,32 @@ class CreativeToolService:
         return {"blueprint": to_json_object(blueprint)}
 
     def _lyrics(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
-        brief = brief_from_json(_object(arguments, "brief"))
-        blueprint = blueprint_from_json(_object(arguments, "blueprint"))
+        brief = brief_from_json(
+            self._working_or_argument_payload(
+                context,
+                arguments,
+                document_type=DocumentType.BRIEF,
+                argument_name="brief",
+                fallback_document_id=DocumentId("doc_brief"),
+            )
+        )
+        blueprint = blueprint_from_json(
+            self._working_or_argument_payload(
+                context,
+                arguments,
+                document_type=DocumentType.BLUEPRINT,
+                argument_name="blueprint",
+                fallback_document_id=DocumentId("doc_blueprint"),
+            )
+        )
         raw_candidates = _object(arguments, "candidates")
         candidates: dict[SectionId, tuple[str, ...]] = {}
         for key, value in raw_candidates.items():
+            if key == "locked_sections":
+                continue
+            if isinstance(value, str):
+                candidates[SectionId(key)] = (value,)
+                continue
             if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
                 raise TypeError("candidate lines must be string lists")
             candidates[SectionId(key)] = tuple(item for item in value if isinstance(item, str))
@@ -284,7 +332,16 @@ class CreativeToolService:
         return {"warnings": [to_json_object(warning) for warning in critique_lyrics(lyrics)]}
 
     def _compile(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
-        compiled = self._compile_value(arguments)
+        brief_revision_id, brief, blueprint_revision_id, blueprint, _ = (
+            self._authoritative_compile_documents(context, arguments)
+        )
+        compiled = self._compile_value(
+            arguments,
+            brief_revision_id=brief_revision_id,
+            brief=brief,
+            blueprint_revision_id=blueprint_revision_id,
+            blueprint=blueprint,
+        )
         return {
             "plan": to_json_object(compiled.plan),
             "variations": [to_json_object(item) for item in compiled.variations],
@@ -292,11 +349,16 @@ class CreativeToolService:
         }
 
     def _review(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
-        brief = brief_from_json(_object(arguments, "brief"))
-        blueprint = blueprint_from_json(_object(arguments, "blueprint"))
-        lyrics_payload = arguments.get("lyrics")
-        lyrics = lyrics_from_json(lyrics_payload) if isinstance(lyrics_payload, dict) else None
-        compiled = self._compile_value(arguments)
+        brief_revision_id, brief, blueprint_revision_id, blueprint, lyrics = (
+            self._authoritative_compile_documents(context, arguments)
+        )
+        compiled = self._compile_value(
+            arguments,
+            brief_revision_id=brief_revision_id,
+            brief=brief,
+            blueprint_revision_id=blueprint_revision_id,
+            blueprint=blueprint,
+        )
         warnings = critique_lyrics(lyrics) if lyrics is not None else ()
         return {
             "approval_view": render_approval_view(
@@ -309,21 +371,63 @@ class CreativeToolService:
             "warning_count": len(warnings),
         }
 
+    def _authoritative_compile_documents(
+        self,
+        context: ToolContext,
+        arguments: JsonObject,
+    ) -> tuple[RevisionId, Brief, RevisionId, Blueprint, Lyrics | None]:
+        brief_revision_id = RevisionId(_string(arguments, "brief_revision_id"))
+        blueprint_revision_id = RevisionId(_string(arguments, "blueprint_revision_id"))
+        brief = brief_from_json(
+            self._revision_payload(
+                context,
+                revision_id=brief_revision_id,
+                document_type=DocumentType.BRIEF,
+            )
+        )
+        blueprint = blueprint_from_json(
+            self._revision_payload(
+                context,
+                revision_id=blueprint_revision_id,
+                document_type=DocumentType.BLUEPRINT,
+            )
+        )
+        lyrics_revision = _optional_string(arguments, "lyrics_revision_id")
+        lyrics = (
+            lyrics_from_json(
+                self._revision_payload(
+                    context,
+                    revision_id=RevisionId(lyrics_revision),
+                    document_type=DocumentType.LYRICS,
+                )
+            )
+            if lyrics_revision
+            else None
+        )
+        return brief_revision_id, brief, blueprint_revision_id, blueprint, lyrics
+
     @staticmethod
-    def _compile_value(arguments: JsonObject) -> CompiledPlan:
-        brief = brief_from_json(_object(arguments, "brief"))
-        blueprint = blueprint_from_json(_object(arguments, "blueprint"))
+    def _compile_value(
+        arguments: JsonObject,
+        *,
+        brief_revision_id: RevisionId,
+        brief: Brief,
+        blueprint_revision_id: RevisionId,
+        blueprint: Blueprint,
+    ) -> CompiledPlan:
         capabilities_payload = _object(arguments, "capabilities")
         capabilities = BackendCapabilities(
-            operations=frozenset(_strings(capabilities_payload, "operations")),
+            operations=frozenset(_strings_or_single(capabilities_payload, "operations")),
             max_duration_seconds=_number(capabilities_payload, "max_duration_seconds"),
-            supported_languages=frozenset(_strings(capabilities_payload, "supported_languages")),
+            supported_languages=frozenset(
+                _strings_or_single(capabilities_payload, "supported_languages")
+            ),
             supports_vocals=_boolean(capabilities_payload, "supports_vocals", True),
         )
         return compile_generation_plan(
             DocumentId(_string(arguments, "document_id")),
-            brief_revision_id=RevisionId(_string(arguments, "brief_revision_id")),
-            blueprint_revision_id=RevisionId(_string(arguments, "blueprint_revision_id")),
+            brief_revision_id=brief_revision_id,
+            blueprint_revision_id=blueprint_revision_id,
             lyrics_revision_id=(
                 RevisionId(value)
                 if (value := _optional_string(arguments, "lyrics_revision_id"))
@@ -336,6 +440,56 @@ class CreativeToolService:
             base_seed=_int(arguments, "base_seed"),
             capabilities=capabilities,
         )
+
+    def _working_or_argument_payload(
+        self,
+        context: ToolContext,
+        arguments: JsonObject,
+        *,
+        document_type: DocumentType,
+        argument_name: str,
+        fallback_document_id: DocumentId,
+    ) -> JsonObject:
+        index = self._repository.get_index(
+            owner_id=context.user_id,
+            project_id=context.project_id,
+        )
+        selection = next(
+            (
+                item
+                for item in index.selections
+                if item.document_type == document_type and item.working_revision_id is not None
+            ),
+            None,
+        )
+        if selection is not None:
+            assert selection.working_revision_id is not None
+            return self._revision_payload(
+                context,
+                revision_id=selection.working_revision_id,
+                document_type=document_type,
+            )
+        payload = dict(_object(arguments, argument_name))
+        document_id = payload.get("id")
+        if not isinstance(document_id, str) or not document_id.strip():
+            payload["id"] = str(fallback_document_id)
+        return payload
+
+    def _revision_payload(
+        self,
+        context: ToolContext,
+        *,
+        revision_id: RevisionId,
+        document_type: DocumentType,
+    ) -> JsonObject:
+        revision = self._repository.get_revision(
+            owner_id=context.user_id,
+            project_id=context.project_id,
+            revision_id=revision_id,
+        )
+        if revision.document_type != document_type:
+            raise ValueError(f"{revision_id} is not a {document_type.value} revision")
+        return self._repository.revision_payload(revision)
 
 
 def _object_schema(properties: JsonObject, required: tuple[str, ...] = ()) -> JsonObject:
@@ -385,6 +539,13 @@ def _strings(
     return tuple(item for item in value if isinstance(item, str))
 
 
+def _strings_or_single(payload: Mapping[str, JsonValue], name: str) -> tuple[str, ...]:
+    value = payload.get(name)
+    if isinstance(value, str):
+        return (value,)
+    return _strings(payload, name)
+
+
 def _number(payload: Mapping[str, JsonValue], name: str) -> float:
     value = payload.get(name)
     if isinstance(value, bool) or not isinstance(value, int | float):
@@ -403,7 +564,18 @@ def _optional_int(payload: Mapping[str, JsonValue], name: str) -> int | None:
     value = payload.get(name)
     if value is None:
         return None
+    if isinstance(value, str):
+        normalized = value.strip()
+        if normalized and len(normalized) <= 10 and normalized.lstrip("+-").isdigit():
+            return int(normalized)
     return _int(payload, name)
+
+
+def _lyrics_rights(payload: Mapping[str, JsonValue], user_lyrics: str | None) -> LyricsRights:
+    value = payload.get("lyrics_rights", LyricsRights.UNKNOWN.value)
+    if value == "original" and not (user_lyrics or "").strip():
+        return LyricsRights.GENERATED_ORIGINAL
+    return LyricsRights(str(value))
 
 
 def _boolean(payload: Mapping[str, JsonValue], name: str, default: bool) -> bool:
