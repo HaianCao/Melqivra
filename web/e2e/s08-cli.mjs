@@ -20,8 +20,8 @@ const axePath = require.resolve("axe-core/axe.min.js");
 function requestedStage() {
   const argument = process.argv.find((item) => item.startsWith("--stage="));
   const stage = argument?.slice("--stage=".length) ?? "s08";
-  if (stage !== "s08" && stage !== "s09") {
-    throw new Error(`Unsupported acceptance stage ${stage}. Expected s08 or s09.`);
+  if (stage !== "s08" && stage !== "s09" && stage !== "s10") {
+    throw new Error(`Unsupported acceptance stage ${stage}. Expected s08, s09, or s10.`);
   }
   return stage;
 }
@@ -528,6 +528,82 @@ async function main() {
       };
     }
 
+    let s10Evidence = null;
+    let s10ReviewerId = null;
+    if (stage === "s10") {
+      const projectId = new URL(page.url()).searchParams.get("project");
+      assert.notEqual(projectId, null);
+      const evaluationTakes = await waitForProjectTakes(apiUrl, projectId, 2);
+      const experimentId = `exp_s10_cli_${Date.now()}`;
+      const focusCandidateId = `candidate_s10_focus_${Date.now()}`;
+      const regenerateCandidateId = `candidate_s10_regenerate_${Date.now()}`;
+      const assignmentId = `assignment_s10_cli_${Date.now()}`;
+      const reviewerId = `reviewer_s10_synthetic_${Date.now()}`;
+      s10ReviewerId = reviewerId;
+
+      await page.getByRole("button", { name: "Evaluate", exact: true }).click();
+      await page.getByRole("heading", { name: `${projectTitle} · Evaluation`, exact: true }).waitFor();
+      await page.getByRole("button", { name: "Study setup", exact: true }).click();
+      await page.getByRole("heading", { name: /Vietnamese workflow benchmark/i }).waitFor();
+      await page.getByLabel("Experiment ID").fill(experimentId);
+      await page.getByRole("button", { name: "Preregister immutable experiment" }).click();
+      await page.getByLabel("Experiment", { exact: true }).selectOption(experimentId);
+
+      await page.getByLabel("Candidate ID").fill(focusCandidateId);
+      await page.getByLabel("Preregistered arm").selectOption("focused_repair");
+      await page.getByLabel("Authorized take").selectOption(evaluationTakes[0].id);
+      await page.getByRole("button", { name: "Register candidate" }).click();
+      await page.locator(".candidate-registry").getByText(focusCandidateId, { exact: true }).waitFor();
+
+      await page.getByLabel("Candidate ID").fill(regenerateCandidateId);
+      await page.getByLabel("Preregistered arm").selectOption("regenerate_all");
+      await page.getByLabel("Authorized take").selectOption(evaluationTakes[1].id);
+      await page.getByRole("button", { name: "Register candidate" }).click();
+      await page
+        .locator(".candidate-registry")
+        .getByText(regenerateCandidateId, { exact: true })
+        .waitFor();
+
+      await page.getByLabel("Assignment ID").fill(assignmentId);
+      await page.getByLabel("Opaque reviewer ID").fill(reviewerId);
+      await page.getByLabel("First candidate").selectOption(focusCandidateId);
+      await page.getByLabel("Second candidate").selectOption(regenerateCandidateId);
+      await page.getByRole("button", { name: "Create blind assignment" }).click();
+      await page.getByRole("heading", { name: "Review only Sample A and Sample B" }).waitFor();
+      assert.equal(await page.getByText(focusCandidateId, { exact: true }).count(), 0);
+      assert.equal(await page.getByText(regenerateCandidateId, { exact: true }).count(), 0);
+
+      await page.getByRole("button", { name: "Load blind pair" }).click();
+      await page.getByRole("heading", { name: "Sample A", exact: true }).waitFor();
+      await page.locator(".blind-sample-grid audio").nth(1).waitFor();
+      assert.equal(await page.locator(".blind-sample-grid audio").count(), 2);
+      await page.getByLabel("Evidence source").selectOption("synthetic");
+      await page.getByRole("radio", { name: "Sample A", exact: true }).click();
+      await page.getByRole("checkbox", { name: /I consent/ }).click();
+      await page.getByRole("button", { name: "Submit final blind rating" }).click();
+      await page
+        .getByText("Stored but excluded from native-speaker claims and release thresholds.")
+        .waitFor();
+
+      await page.getByRole("button", { name: "Study setup", exact: true }).click();
+      await page.getByRole("button", { name: "Build report from immutable evidence" }).click();
+      await page.getByText("Not claim eligible", { exact: true }).waitFor();
+      await page.getByText("0 eligible native ratings", { exact: true }).waitFor();
+      await page.getByText("1 excluded ratings", { exact: true }).waitFor();
+
+      s10Evidence = {
+        benchmark_cases: 216,
+        experiment_id: experimentId,
+        candidate_count: 2,
+        blind_assignment_id: assignmentId,
+        blind_audio_samples: 2,
+        synthetic_rating_count: 1,
+        eligible_native_rating_count: 0,
+        claim_eligible: false,
+        native_speaker_quality_claim: false,
+      };
+    }
+
     const desktopAxePasses = await runAxe(page, "desktop completed workflow");
     await page.reload({ waitUntil: "networkidle" });
     await page
@@ -536,7 +612,18 @@ async function main() {
         exact: true,
       })
       .waitFor();
-    await page.locator(".job-detail").getByText("succeeded", { exact: true }).waitFor();
+    if (stage === "s10") {
+      await page.getByRole("heading", { name: `${projectTitle} · Evaluation`, exact: true }).waitFor();
+      await page.getByLabel("Assignment ID").fill(s10Evidence.blind_assignment_id);
+      await page.getByLabel("Opaque reviewer ID").fill(s10ReviewerId);
+      await page.getByRole("button", { name: "Load blind pair" }).click();
+      await page.getByRole("button", { name: "Rating already final", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Study setup", exact: true }).click();
+      await page.getByText("Not claim eligible", { exact: true }).waitFor();
+    }
+    if (stage !== "s10") {
+      await page.locator(".job-detail").getByText("succeeded", { exact: true }).waitFor();
+    }
     await page.locator("audio").nth(1).waitFor();
     assert.equal(await page.locator("audio").count(), 2);
     if (stage === "s09") {
@@ -598,6 +685,7 @@ async function main() {
       browser_errors: 0,
       gpu_or_provider_activity: false,
       ...(s09Evidence === null ? {} : { audio_iteration: s09Evidence }),
+      ...(s10Evidence === null ? {} : { evaluation: s10Evidence }),
     };
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     await context.close();

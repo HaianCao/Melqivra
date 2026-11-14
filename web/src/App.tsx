@@ -11,6 +11,7 @@ import {
 import { ApiError, studioApi } from "./api";
 import { diffJson } from "./diff";
 import { defaultDocumentPayload, DocumentPayloadEditor } from "./documentEditors";
+import { EvaluationStudio } from "./EvaluationStudio";
 import type {
   ChatConversation,
   ChatEvent,
@@ -34,7 +35,7 @@ import type {
 
 type LoadState = "loading" | "ready" | "error";
 type DocumentLoadState = "loading" | "ready" | "error";
-type WorkspaceMode = "chat" | "documents" | "generation" | "iterate";
+type WorkspaceMode = "chat" | "documents" | "generation" | "iterate" | "evaluation";
 
 const documentTypes: DocumentType[] = ["brief", "blueprint", "lyrics", "generation_plan"];
 const documentNames: Record<DocumentType, string> = {
@@ -68,7 +69,12 @@ function selectedDocumentFromUrl(): DocumentType {
 
 function selectedViewFromUrl(): WorkspaceMode {
   const view = new URLSearchParams(window.location.search).get("view");
-  if (view === "documents" || view === "generation" || view === "iterate") return view;
+  if (
+    view === "documents"
+    || view === "generation"
+    || view === "iterate"
+    || view === "evaluation"
+  ) return view;
   return "chat";
 }
 
@@ -2318,7 +2324,9 @@ export default function App() {
           ? "Project documents opened."
           : mode === "generation"
             ? "Generation review opened."
-            : "Non-destructive iteration opened.",
+            : mode === "iterate"
+              ? "Non-destructive iteration opened."
+              : "Evaluation evidence opened.",
     );
   }
 
@@ -2370,6 +2378,14 @@ export default function App() {
               onClick={() => changeWorkspaceMode("iterate")}
             >
               Iterate
+            </button>
+            <button
+              type="button"
+              aria-current={workspaceMode === "evaluation" ? "page" : undefined}
+              className={workspaceMode === "evaluation" ? "selected" : ""}
+              onClick={() => changeWorkspaceMode("evaluation")}
+            >
+              Evaluate
             </button>
           </nav>
         ) : null}
@@ -2424,12 +2440,18 @@ export default function App() {
               announce={setAnnouncement}
               onOpenDocuments={() => changeWorkspaceMode("documents")}
             />
-          ) : (
+          ) : workspaceMode === "iterate" ? (
             <IterationStudio
               key={`iteration-${selected.id}`}
               project={selected}
               announce={setAnnouncement}
               onOpenGeneration={() => changeWorkspaceMode("generation")}
+            />
+          ) : (
+            <EvaluationStudio
+              key={`evaluation-${selected.id}`}
+              project={selected}
+              announce={setAnnouncement}
             />
           )}
           <PlaybackDock project={selected} announce={setAnnouncement} />

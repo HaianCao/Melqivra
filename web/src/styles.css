@@ -1698,6 +1698,334 @@ code {
   padding: 0.75rem 1rem;
 }
 
+.evaluation-workspace {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.evaluation-scroll {
+  min-height: 0;
+  overflow: auto;
+  padding: 1.15rem;
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+  background:
+    radial-gradient(circle at 100% 0%, rgb(140 203 181 / 7%), transparent 32rem),
+    linear-gradient(rgb(255 255 255 / 1%) 1px, transparent 1px);
+  background-size: auto, 100% 3rem;
+}
+
+.evaluation-boundary-card,
+.benchmark-card,
+.evaluation-admin-card,
+.rating-form,
+.evaluation-access-form,
+.reviewer-declaration,
+.blind-sample-card,
+.rubric-card,
+.preference-fieldset,
+.claim-boundary,
+.experiment-progress {
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--surface-raised);
+}
+
+.evaluation-boundary-card,
+.benchmark-card,
+.evaluation-admin-card,
+.rating-form,
+.reviewer-declaration {
+  padding: 1rem;
+}
+
+.evaluation-boundary-card {
+  border-color: rgb(140 203 181 / 42%);
+  background: linear-gradient(145deg, rgb(140 203 181 / 11%), var(--surface-raised));
+}
+
+.evaluation-boundary-card p:last-child,
+.claim-boundary p,
+.claim-boundary li,
+.form-hint {
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.evaluation-access-form,
+.evaluation-form-grid,
+.blind-sample-grid,
+.rubric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.evaluation-access-form {
+  padding: 1rem;
+  align-items: end;
+}
+
+.evaluation-access-form button {
+  min-height: 2.65rem;
+}
+
+.evaluation-access-form label,
+.evaluation-admin-card > label,
+.nested-admin-form label,
+.evaluation-form-grid label,
+.rating-form > label,
+.rubric-card label {
+  display: grid;
+  gap: 0.38rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.evaluation-access-form input,
+.evaluation-admin-card input,
+.evaluation-admin-card textarea,
+.evaluation-admin-card select,
+.rating-form textarea,
+.reviewer-declaration select,
+.rubric-card select {
+  width: 100%;
+}
+
+.evaluation-admin-card,
+.nested-admin-form,
+.rating-form,
+.reviewer-declaration {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.evaluation-admin-card > button,
+.nested-admin-form > button,
+.rating-form > button {
+  justify-self: start;
+}
+
+.evaluation-facts,
+.experiment-progress dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.7rem;
+}
+
+.evaluation-facts div,
+.experiment-progress dl div {
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: rgb(12 12 11 / 42%);
+}
+
+.evaluation-facts dt,
+.experiment-progress dt {
+  color: var(--faint);
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.evaluation-facts dd,
+.experiment-progress dd {
+  margin: 0.35rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.candidate-registry {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+  list-style: none;
+}
+
+.candidate-registry li {
+  padding: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  display: grid;
+  grid-template-columns: minmax(7rem, auto) 1fr auto;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.candidate-registry span {
+  color: var(--accent-strong);
+  font-weight: 800;
+  text-transform: capitalize;
+}
+
+.candidate-registry code,
+.candidate-registry small {
+  overflow-wrap: anywhere;
+}
+
+.candidate-registry small {
+  color: var(--muted);
+}
+
+.blind-sample-card {
+  min-width: 0;
+  padding: 1rem;
+  border-color: rgb(133 184 255 / 30%);
+  background: linear-gradient(155deg, rgb(133 184 255 / 9%), var(--surface));
+}
+
+.blind-sample-card audio {
+  width: 100%;
+  margin-top: 0.65rem;
+}
+
+.consent-check {
+  padding: 0.8rem;
+  border: 1px solid rgb(140 203 181 / 35%);
+  border-radius: 0.75rem;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  color: var(--ink);
+  background: rgb(140 203 181 / 7%);
+  line-height: 1.45;
+}
+
+.consent-check input {
+  margin-top: 0.2rem;
+}
+
+.rubric-card,
+.preference-fieldset {
+  margin: 0;
+  padding: 0.9rem;
+}
+
+.rubric-card legend,
+.preference-fieldset legend {
+  padding-inline: 0.35rem;
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.rubric-card label {
+  grid-template-columns: minmax(0, 1fr) 4.5rem;
+  align-items: center;
+  padding-block: 0.55rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.rubric-card label:last-child {
+  border-bottom: 0;
+}
+
+.rubric-card span {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.rubric-card strong {
+  color: var(--ink);
+}
+
+.rubric-card small {
+  color: var(--faint);
+  font-weight: 500;
+}
+
+.preference-fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.preference-fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.claim-receipt {
+  margin: 0;
+  padding: 0.8rem;
+  border-radius: 0.75rem;
+  font-weight: 700;
+}
+
+.claim-receipt.eligible {
+  color: #c8f1df;
+  background: rgb(64 143 112 / 22%);
+}
+
+.claim-receipt.excluded {
+  color: #ffd6b5;
+  background: rgb(194 112 60 / 18%);
+}
+
+.report-summary {
+  padding: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  display: grid;
+  gap: 0.35rem;
+  background: var(--surface);
+}
+
+.report-summary strong {
+  color: var(--accent-strong);
+}
+
+.evaluation-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35rem;
+  margin-bottom: 1rem;
+  padding: 0.3rem;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  background: var(--surface);
+}
+
+.evaluation-mode-switch button {
+  color: var(--muted);
+  border-color: transparent;
+  background: transparent;
+}
+
+.evaluation-mode-switch button.selected {
+  color: var(--ink);
+  background: var(--surface-raised);
+}
+
+.claim-boundary,
+.experiment-progress {
+  padding: 0.9rem;
+}
+
+.claim-boundary ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.claim-boundary li + li {
+  margin-top: 0.45rem;
+}
+
+.experiment-progress {
+  margin-top: 1rem;
+}
+
+.experiment-progress > code {
+  display: block;
+  margin: 0.4rem 0 0.8rem;
+  overflow-wrap: anywhere;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1738,10 +2066,11 @@ code {
   .studio-mode-switch {
     order: 3;
     width: 100%;
+    flex-wrap: wrap;
   }
 
   .studio-mode-switch button {
-    flex: 1;
+    flex: 1 1 5.5rem;
   }
 
   .brand span,
@@ -1826,7 +2155,17 @@ code {
   }
 
   .take-comparison-grid,
-  .comparison-controls {
+  .comparison-controls,
+  .evaluation-access-form,
+  .evaluation-form-grid,
+  .blind-sample-grid,
+  .rubric-grid,
+  .evaluation-facts,
+  .experiment-progress dl {
+    grid-template-columns: 1fr;
+  }
+
+  .candidate-registry li {
     grid-template-columns: 1fr;
   }
 }
