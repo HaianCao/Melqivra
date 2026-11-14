@@ -480,7 +480,7 @@ it("loads authorized audio, compares durable takes, and reconstructs after reloa
     model_ids: ["melqivra/fake-sine@1"],
     license_provenance: ["Apache-2.0"],
     seed,
-    audio: { duration_seconds: 4, sample_rate_hz: 8000, channels: 1 },
+    audio: { duration_seconds: 4, sample_rate_hz: 8000, channels: 1, rms_dbfs: -16 },
     environment: { provider: "fake", device: "cpu", synthetic: true },
   });
   const takes: ProjectTake[] = [
@@ -490,6 +490,11 @@ it("loads authorized audio, compares durable takes, and reconstructs after reloa
       batch_id: "batch_audio",
       plan_revision_id: "rev_plan",
       seed: 100,
+      parent_take_id: null,
+      root_take_id: "take_01",
+      lineage_depth: 0,
+      requested_operation: "text2music",
+      executed_operation: "text2music",
       audio_artifact: {
         id: "art_take_01_audio",
         media_type: "audio/wav",
@@ -510,6 +515,11 @@ it("loads authorized audio, compares durable takes, and reconstructs after reloa
       batch_id: "batch_audio",
       plan_revision_id: "rev_plan",
       seed: 8019,
+      parent_take_id: null,
+      root_take_id: "take_02",
+      lineage_depth: 0,
+      requested_operation: "text2music",
+      executed_operation: "text2music",
       audio_artifact: {
         id: "art_take_02_audio",
         media_type: "audio/wav",
@@ -556,6 +566,204 @@ it("loads authorized audio, compares durable takes, and reconstructs after reloa
   render(<App />);
   expect(await screen.findByRole("heading", { name: "2 playable takes" })).not.toBeNull();
   expect(await screen.findByLabelText("Take A take_01 audio")).not.toBeNull();
+});
+
+it("plans the smallest focused repair, approves it, and rebuilds lineage", async () => {
+  window.history.replaceState({}, "", "/?project=prj_one&view=iterate");
+  class ObjectUrl extends URL {
+    static createObjectURL = vi.fn((blob: Blob) => `blob:iteration-${blob.size}`);
+    static revokeObjectURL = vi.fn();
+  }
+  vi.stubGlobal("URL", ObjectUrl);
+  const rootTake: ProjectTake = {
+    id: "take_root",
+    source_job_id: "job_generate",
+    batch_id: "batch_root",
+    plan_revision_id: "rev_plan",
+    seed: 100,
+    parent_take_id: null,
+    root_take_id: "take_root",
+    lineage_depth: 0,
+    requested_operation: "text2music",
+    executed_operation: "text2music",
+    audio_artifact: {
+      id: "art_root_wav",
+      media_type: "audio/wav",
+      size_bytes: 4,
+      sha256: "a".repeat(64),
+    },
+    manifest_artifact: {
+      id: "art_root_manifest",
+      media_type: "application/json",
+      size_bytes: 4,
+      sha256: "b".repeat(64),
+    },
+    manifest: {
+      backend: "fake_studio",
+      backend_revision: "melqivra-fake-studio-v1",
+      audio: { duration_seconds: 20, sample_rate_hz: 8000, channels: 1, rms_dbfs: -14 },
+      environment: { provider: "fake" },
+      license_provenance: ["Apache-2.0"],
+    },
+  };
+  const derivedTake: ProjectTake = {
+    ...rootTake,
+    id: "take_derived",
+    source_job_id: "job_iterate",
+    batch_id: "batch_derived",
+    seed: 901,
+    parent_take_id: "take_root",
+    lineage_depth: 1,
+    requested_operation: "regenerate_section",
+    executed_operation: "repaint",
+    audio_artifact: { ...rootTake.audio_artifact, id: "art_derived_wav", sha256: "c".repeat(64) },
+    manifest_artifact: { ...rootTake.manifest_artifact, id: "art_derived_manifest", sha256: "d".repeat(64) },
+    manifest: {
+      ...rootTake.manifest,
+      audio: { duration_seconds: 20, sample_rate_hz: 8000, channels: 1, rms_dbfs: -18 },
+    },
+  };
+  let decision: "none" | "pending" | "approved" = "none";
+  let submitted = false;
+  const approval = () =>
+    decision === "none"
+      ? null
+      : {
+          approval_id: "approval_iterate",
+          action: `music.iterate:${"e".repeat(64)}`,
+          risk: "gpu",
+          project_id: lantern.id,
+          decision,
+          created_at: 1,
+          decided_at: decision === "approved" ? 2 : null,
+        };
+  const candidate = () => ({
+    source_take_id: rootTake.id,
+    backend_id: "fake_studio",
+    backend_revision: "melqivra-fake-studio-v1",
+    model_ids: ["melqivra/fake-sine@1"],
+    license_ids: ["Apache-2.0"],
+    plan: {
+      requested_operation: "regenerate_section",
+      executed_operation: "repaint",
+      execution_mode: "local_edit",
+      supported_operations: ["repaint", "extend", "regenerate_section", "reference"],
+      explanation: "Repaint is the smallest supported repair for the selected section.",
+    },
+    request_checksum: "e".repeat(64),
+    request: { project_id: lantern.id },
+    approval: approval(),
+  });
+  const job = {
+    id: "job_iterate",
+    user_id: "usr_local",
+    kind: "music.iterate",
+    payload: {
+      approval_id: "approval_iterate",
+      iteration_request: { project_id: lantern.id },
+    },
+    state: "succeeded",
+    created_at: 3,
+    updated_at: 4,
+    started_at: 3,
+    finished_at: 4,
+    result: { iteration: { takes: [] } },
+    error: null,
+    cancel_requested: false,
+    attempt_count: 1,
+    max_attempts: 3,
+    queue_position: null,
+  };
+  const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method ?? "GET";
+    if (url === "/v1/session") {
+      return jsonResponse({
+        user_id: "usr_local",
+        subject: "usr_local",
+        authentication_method: "development_header",
+        csrf_token: "csrf-iterate",
+      });
+    }
+    if (url.startsWith("/v1/projects?")) return jsonResponse({ items: [lantern], next_cursor: null });
+    if (url === "/v1/projects/prj_one") return jsonResponse({ project: lantern, selections: [] });
+    if (url.includes("/takes?")) {
+      return jsonResponse({ items: submitted ? [rootTake, derivedTake] : [rootTake], next_cursor: null });
+    }
+    if (url.startsWith("/v1/gpu/jobs?")) {
+      return jsonResponse({ items: submitted ? [job] : [], next_cursor: null });
+    }
+    if (url.includes("/events/replay")) {
+      return jsonResponse({
+        job,
+        items: [{ job_id: job.id, sequence: 1, event_type: "job.succeeded", payload: {}, job_state: "succeeded", attempt_number: 1, created_at: 4 }],
+        next_cursor: null,
+      });
+    }
+    if (url.endsWith("/edit-context")) {
+      return jsonResponse({
+        take: rootTake,
+        waveform_peaks: Array.from({ length: 120 }, (_, index) => (index % 10) / 10),
+        timeline: {
+          duration_seconds: 20,
+          planned_duration_seconds: 20,
+          sections: [
+            { section_id: "sec_verse", name: "Verse", start_seconds: 0, end_seconds: 8, lyrics: [] },
+            { section_id: "sec_chorus", name: "Chorus", start_seconds: 8, end_seconds: 14, lyrics: [] },
+          ],
+          alignment: { method: "projection", confidence: 0, threshold: 0.92, eligible: false, cues: [] },
+        },
+        backend_id: "fake_studio",
+        backend_revision: "melqivra-fake-studio-v1",
+        supported_operations: ["repaint", "extend", "regenerate_section", "reference"],
+        local_edit_available: true,
+        fallback_message: "Focused local editing is available for the declared operations.",
+      });
+    }
+    if (url.endsWith("/iterations/review") && method === "POST") return jsonResponse(candidate());
+    if (url.endsWith("/iterations/approvals") && method === "POST") {
+      decision = "pending";
+      return jsonResponse(approval()!, 201);
+    }
+    if (url.includes("/iterations/approvals/") && url.endsWith("/decision")) {
+      decision = "approved";
+      return jsonResponse(approval()!);
+    }
+    if (url.endsWith("/iterations/jobs") && method === "POST") {
+      submitted = true;
+      return jsonResponse(job, 202);
+    }
+    if (url.startsWith("/v1/artifacts/")) {
+      return new Response(new Uint8Array([1, 2, 3, 4]), { headers: { "Content-Type": "audio/wav" } });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const user = userEvent.setup();
+  const { container } = render(<App />);
+
+  expect(await screen.findByRole("heading", { name: "Lantern song · Iterate" })).not.toBeNull();
+  await user.click(await screen.findByRole("button", { name: /Chorus/ }));
+  await user.click(screen.getByRole("button", { name: "Review exact edit" }));
+  expect(await screen.findByRole("heading", { name: "repaint" })).not.toBeNull();
+  expect(screen.getByText(/smallest supported repair/)).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Request exact approval" }));
+  await user.click(await screen.findByRole("button", { name: "Approve focused edit" }));
+  await user.click(await screen.findByRole("button", { name: "Submit focused edit" }));
+  expect(await screen.findByText("regenerate_section → repaint")).not.toBeNull();
+  expect(screen.getByText("LRC/VTT stay hidden because alignment confidence is below 0.92.")).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Refresh takes" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("Compare B").querySelector('option[value="take_derived"]')).not.toBeNull(),
+  );
+  const mutationCount = fetchMock.mock.calls.filter((call) => call[1]?.method === "POST").length;
+  await user.selectOptions(screen.getByLabelText("Compare B"), "take_derived");
+  expect(fetchMock.mock.calls.filter((call) => call[1]?.method === "POST")).toHaveLength(mutationCount);
+  const approvalCall = fetchMock.mock.calls.find((call) => String(call[0]).endsWith("/iterations/approvals"));
+  expect(new Headers(approvalCall?.[1]?.headers).get("X-CSRF-Token")).toBe("csrf-iterate");
+  expect(
+    (await axe(container, { rules: { "color-contrast": { enabled: false } } })).violations,
+  ).toEqual([]);
 });
 
 it("creates and selects a project with CSRF-protected service mutations", async () => {

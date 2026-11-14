@@ -204,9 +204,91 @@ export interface ProjectTake {
   batch_id: string;
   plan_revision_id: string;
   seed: number | null;
+  parent_take_id: string | null;
+  root_take_id: string;
+  lineage_depth: number;
+  requested_operation: string;
+  executed_operation: string;
   audio_artifact: TakeArtifact;
   manifest_artifact: TakeArtifact;
   manifest: JsonObject;
+}
+
+export type AudioEditOperation =
+  | "repaint"
+  | "extend"
+  | "regenerate_section"
+  | "reference";
+
+export interface AudioTimelineSection {
+  section_id: string;
+  name: string;
+  start_seconds: number;
+  end_seconds: number;
+  lyrics: string[];
+}
+
+export interface AudioAlignment {
+  method: string;
+  confidence: number;
+  threshold: number;
+  eligible: boolean;
+  cues: JsonObject[];
+}
+
+export interface AudioTimeline {
+  duration_seconds: number;
+  planned_duration_seconds: number;
+  sections: AudioTimelineSection[];
+  alignment: AudioAlignment;
+}
+
+export interface TakeEditContext {
+  take: ProjectTake;
+  waveform_peaks: number[];
+  timeline: AudioTimeline;
+  backend_id: string;
+  backend_revision: string;
+  supported_operations: AudioEditOperation[];
+  local_edit_available: boolean;
+  fallback_message: string;
+}
+
+export interface IterationReviewInput {
+  requested_operation: AudioEditOperation;
+  start_seconds: number;
+  end_seconds: number;
+  section_id: string | null;
+  instruction: string;
+  seed: number;
+  reference_take_id: string | null;
+}
+
+export interface IterationPlan {
+  requested_operation: AudioEditOperation;
+  executed_operation: AudioEditOperation | null;
+  execution_mode: "local_edit" | "full_generation_required";
+  supported_operations: AudioEditOperation[];
+  explanation: string;
+}
+
+export interface IterationCandidate {
+  source_take_id: string;
+  backend_id: string;
+  backend_revision: string;
+  model_ids: string[];
+  license_ids: string[];
+  plan: IterationPlan;
+  request_checksum: string | null;
+  request: JsonObject | null;
+  approval: Approval | null;
+}
+
+export interface TakeExport {
+  blob: Blob;
+  checksum: string;
+  manifestArtifactId: string;
+  filename: string;
 }
 
 export interface TakePage {
