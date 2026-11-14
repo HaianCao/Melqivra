@@ -84,7 +84,7 @@ class ChatServiceTests(unittest.TestCase):
         service = ChatService(
             self.chats,
             executor,
-            stream_chunk_chars=12,
+            stream_chunk_words=2,
             stream_interval_seconds=0,
         )
         claim = service.submit(
@@ -189,7 +189,7 @@ class ChatServiceTests(unittest.TestCase):
         service = ChatService(
             self.chats,
             _CardExecutor(),
-            stream_chunk_chars=10,
+            stream_chunk_words=1,
             stream_interval_seconds=0.01,
             sleeper=cancel_after_first_chunk,
         )

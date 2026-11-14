@@ -312,3 +312,56 @@ response before finalization and verifies Enter submission at 1440 x 1000 and
 horizontal overflow. No provider, GPU, or paid activity occurred.
 
 Updated machine-readable evidence: `browser-acceptance-results.json`.
+
+## Configured bilingual conversation and pipeline hardening
+
+An explicitly authorized configured-planner exercise ran ten real browser turns
+through the Conversation workspace: five Vietnamese and five English turns
+covering Brief, Blueprint, Lyrics, a narrow Lyrics revision, and Generation
+Plan. The exercise used disposable SQLite/artifact state, a disabled worker,
+and the FakeRunner route; no GPU, audio generation, or provider control-plane
+operation occurred. Generated creative text is not stored in repository
+evidence. Only response hashes, timings, rendered-element counts, card counts,
+and preservation hashes are retained.
+
+Every initial response produced 48--60 distinct visible streaming states.
+GitHub Flavored Markdown tables now render as real accessible table elements
+with bounded horizontal scrolling, while raw HTML remains disabled. Exact
+Verse 1 hashes match before and after both the Vietnamese and English narrow
+Lyrics revisions, proving the requested preservation contract rather than
+inferring it from final prose.
+
+The real run found a critical authority defect: the Vietnamese planner called
+`creative.plan.compile`, then claimed a saved revision without calling
+`generation_plan.edit`. The initial turn therefore had no diff card and no
+Generation Plan selection. The agent harness now tracks validated creative
+proposals and withholds premature final text until the matching edit tool
+returns a real revision ID. A second real Vietnamese browser turn persisted
+`rev_07ee4206119d49918573ffb0fbfccf16`, rendered one diff card and one Markdown
+comparison table, cited the exact revision ID, and left the GPU job list empty.
+One malformed English Blueprint edit was corrected through the existing private
+validator-feedback path and persisted successfully.
+
+The exercise also exposed a quota interaction: 100 ms polling during long
+planner/tool work could exhaust the default 120-request/minute API quota before
+the durable response completed. Conversation replay now polls once per second
+until the active turn begins emitting `text_delta`, then switches to 150 ms for
+word-paced rendering. A final real English read-only turn under the unchanged
+120-request default produced 30 visible streaming states, rendered a Markdown
+table, returned zero 429 responses, created no revision, and submitted no GPU
+job. The isolated Chrome harness now synchronizes its blind-review assertions
+with the authoritative API responses and actually applies its documented
+test-only 1000-request ceiling.
+
+The complete gate discovers 397 tests: 351 pass and 46 expected infrastructure
+tests skip. Ruff and strict mypy pass on 115 source files; critical
+scheduler/job-store coverage remains 87%; wheel/sdist and dependency audits
+pass. PostgreSQL 17 passes all 46 migration and adapter contracts. The
+fresh-install web gate passes 17 component/accessibility tests, strict
+typecheck, production build, and high-severity audit. Chrome 157 passes the S10
+flow at 1440 x 1000 and 390 x 844 with 29 axe rules, zero violations, zero
+browser errors, no horizontal overflow, visible durable streaming, and
+claim-ineligible synthetic evaluation evidence. These results make no native
+Vietnamese speaker or music-quality claim.
+
+Machine-readable configured-planner evidence: `real-chat-results.json`.

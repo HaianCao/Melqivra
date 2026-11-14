@@ -167,6 +167,8 @@ class CreativeToolServiceTests(unittest.TestCase):
         self.assertIsInstance(plan_payload, dict)
         assert isinstance(plan_payload, dict)
         self.assertEqual(2, plan_payload["take_count"])
+        self.assertFalse(compiled["saved"])
+        self.assertEqual("generation_plan.edit", compiled["required_edit_tool"])
         review = self.registry.invoke(
             self.context,
             ToolCall("review", "creative.contract.review", compile_arguments),

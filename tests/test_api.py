@@ -1296,6 +1296,7 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
 
         self.assertIsNone(conversation["active_turn_id"])
+        event_types = [event["event_type"] for event in replayed_events]
         self.assertEqual(
             [
                 "user_message",
@@ -1305,13 +1306,13 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 "result",
                 "warning",
                 "error",
-                "text_delta",
-                "text",
             ],
-            [event["event_type"] for event in replayed_events],
+            event_types[:7],
         )
+        self.assertEqual("text", event_types[-1])
+        self.assertTrue(all(event_type == "text_delta" for event_type in event_types[7:-1]))
         self.assertEqual(
-            list(range(1, 10)),
+            list(range(1, len(replayed_events) + 1)),
             [event["sequence"] for event in replayed_events],
         )
         final_payload = cast(dict[str, object], replayed_events[-1]["payload"])
@@ -1324,6 +1325,7 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
             final_payload["text"],
             "".join(str(payload["text"]) for payload in delta_payloads),
         )
+        self.assertTrue(all(len(str(payload["text"]).split()) <= 1 for payload in delta_payloads))
         duplicate = await self.client.post(
             f"/v1/projects/{project.id}/chat/messages",
             headers=headers,

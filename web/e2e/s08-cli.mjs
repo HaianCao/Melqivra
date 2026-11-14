@@ -431,11 +431,21 @@ async function main() {
     await composer.press("Enter");
     const streamingMessage = page.getByLabel("Melqivra streaming message");
     await streamingMessage.waitFor({ timeout: 30_000 });
-    const partialResponse = await streamingMessage.textContent();
-    assert(partialResponse?.includes("Streaming…"));
-    assert((partialResponse?.length ?? 0) > "MelqivraStreaming…".length);
     const agentMessage = page.locator(".chat-message.text").last();
+    const streamedStates = new Set();
+    const streamDeadline = Date.now() + 30_000;
+    while (Date.now() < streamDeadline && (await agentMessage.count()) === 0) {
+      if ((await streamingMessage.count()) > 0) {
+        const partialResponse = await streamingMessage.textContent();
+        if (partialResponse !== null) streamedStates.add(partialResponse);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
     await agentMessage.waitFor({ timeout: 30_000 });
+    assert(
+      streamedStates.size >= 3,
+      `agent response did not visibly progress word by word: ${JSON.stringify([...streamedStates])}`,
+    );
     await agentMessage
       .getByText("I created a brief, blueprint, and generation plan as working revisions.", {
         exact: false,
@@ -721,13 +731,48 @@ async function main() {
       await page.getByLabel("Opaque reviewer ID").fill(reviewerId);
       await page.getByLabel("First candidate").selectOption(focusCandidateId);
       await page.getByLabel("Second candidate").selectOption(regenerateCandidateId);
+      const assignmentCreateResponse = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST"
+          && new URL(response.url()).pathname
+            === `/v1/evaluations/experiments/${experimentId}/assignments`,
+        { timeout: 60_000 },
+      );
       await page.getByRole("button", { name: "Create blind assignment" }).click();
-      await page.getByRole("heading", { name: "Review only Sample A and Sample B" }).waitFor();
+      const createdAssignmentResponse = await assignmentCreateResponse;
+      assert.equal(
+        createdAssignmentResponse.ok(),
+        true,
+        `blind assignment creation failed: ${createdAssignmentResponse.status()}`,
+      );
+      await page
+        .getByRole("heading", { name: "Review only Sample A and Sample B" })
+        .waitFor({ timeout: 60_000 });
       assert.equal(await page.getByText(focusCandidateId, { exact: true }).count(), 0);
       assert.equal(await page.getByText(regenerateCandidateId, { exact: true }).count(), 0);
 
+      const assignmentPath = `/v1/evaluations/assignments/${assignmentId}`;
+      const blindResponses = Promise.all([
+        page.waitForResponse(
+          (response) => new URL(response.url()).pathname === assignmentPath,
+          { timeout: 60_000 },
+        ),
+        page.waitForResponse(
+          (response) => new URL(response.url()).pathname === `${assignmentPath}/samples/sample_a`,
+          { timeout: 60_000 },
+        ),
+        page.waitForResponse(
+          (response) => new URL(response.url()).pathname === `${assignmentPath}/samples/sample_b`,
+          { timeout: 60_000 },
+        ),
+      ]);
       await page.getByRole("button", { name: "Load blind pair" }).click();
-      await page.getByRole("heading", { name: "Sample A", exact: true }).waitFor();
+      for (const response of await blindResponses) {
+        assert.equal(response.ok(), true, `blind-review request failed: ${response.status()}`);
+      }
+      await page
+        .getByRole("heading", { name: "Sample A", exact: true })
+        .waitFor({ timeout: 60_000 });
       await page.locator(".blind-sample-grid audio").nth(1).waitFor();
       assert.equal(await page.locator(".blind-sample-grid audio").count(), 2);
       await page.getByLabel("Evidence source").selectOption("synthetic");
@@ -770,8 +815,31 @@ async function main() {
       await page.getByText("1 studies", { exact: true }).waitFor();
       await page.getByLabel("Assignment ID").fill(s10Evidence.blind_assignment_id);
       await page.getByLabel("Opaque reviewer ID").fill(s10ReviewerId);
+      const replayAssignmentPath =
+        `/v1/evaluations/assignments/${s10Evidence.blind_assignment_id}`;
+      const replayResponses = Promise.all([
+        page.waitForResponse(
+          (response) => new URL(response.url()).pathname === replayAssignmentPath,
+          { timeout: 60_000 },
+        ),
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === `${replayAssignmentPath}/samples/sample_a`,
+          { timeout: 60_000 },
+        ),
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === `${replayAssignmentPath}/samples/sample_b`,
+          { timeout: 60_000 },
+        ),
+      ]);
       await page.getByRole("button", { name: "Load blind pair" }).click();
-      await page.getByRole("button", { name: "Rating already final", exact: true }).waitFor();
+      for (const response of await replayResponses) {
+        assert.equal(response.ok(), true, `blind-review replay failed: ${response.status()}`);
+      }
+      await page
+        .getByRole("button", { name: "Rating already final", exact: true })
+        .waitFor({ timeout: 60_000 });
       await page.getByRole("button", { name: "Study setup", exact: true }).click();
       await page.getByText("Not claim eligible", { exact: true }).waitFor();
     }

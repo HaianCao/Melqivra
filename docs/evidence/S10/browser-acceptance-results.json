@@ -32,9 +32,9 @@
   "gpu_or_provider_activity": false,
   "evaluation": {
     "benchmark_cases": 216,
-    "experiment_id": "exp_s10_cli_1794682505608",
+    "experiment_id": "exp_s10_cli_1794687302972",
     "candidate_count": 2,
-    "blind_assignment_id": "assignment_s10_cli_1794682505608",
+    "blind_assignment_id": "assignment_s10_cli_1794687302972",
     "blind_audio_samples": 2,
     "synthetic_rating_count": 1,
     "eligible_native_rating_count": 0,
