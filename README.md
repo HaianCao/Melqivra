@@ -19,9 +19,10 @@ typed text/tool/diff/approval/result/warning/error cards. Exact generation
 review, approval-bound submission, durable queue progress, cancellation, and
 retry are now available. Authorized take playback, A/B comparison, full
 provenance manifests, production cookie-session composition, and optional
-OpenAI-compatible planner composition are also implemented. Final interactive
-desktop/narrow browser evidence remains blocked by the current browser-control
-host rather than by a known product failure.
+OpenAI-compatible planner composition are also implemented. The deterministic
+Chrome CLI acceptance covers desktop and narrow layouts, keyboard navigation,
+chat-to-audio, exact approval, authenticated playback, accessibility, and reload
+recovery without GPU or provider activity.
 
 Repository: <https://github.com/HaianCao/Melqivra>
 
@@ -472,7 +473,18 @@ uv run --frozen coverage run -m unittest discover -s tests -v
 uv run --frozen coverage report
 uv build
 uv run --frozen pip-audit
+cd web
+npm ci
+npm run check
+npm run test:e2e:s08
+npm audit --audit-level=high
 ~~~
+
+The S08 end-to-end command uses an installed Chrome/Chromium binary and the
+repository's locked Python environment. Set `S08_CHROME_PATH` only when the
+browser is installed outside the standard Windows, macOS, or Linux locations.
+It launches disposable local API/Vite processes, exercises deterministic CPU
+audio through the real durable result path, and removes its temporary state.
 
 Install the repository-managed hooks with `uv run pre-commit install
 --install-hooks --hook-type pre-commit --hook-type pre-push`. CI runs the same
