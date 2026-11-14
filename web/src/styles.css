@@ -39,13 +39,15 @@ body {
 
 button,
 input,
-textarea {
+textarea,
+select {
   font: inherit;
 }
 
 button,
 input,
 textarea,
+select,
 a {
   outline: none;
 }
@@ -294,7 +296,8 @@ h2 {
 }
 
 input,
-textarea {
+textarea,
+select {
   width: 100%;
   border: 1px solid #45413b;
   border-radius: 0.65rem;
@@ -307,8 +310,63 @@ input {
   padding: 0.67rem 0.75rem;
 }
 
+select {
+  min-width: 0;
+  padding: 0.67rem 2rem 0.67rem 0.75rem;
+}
+
 .new-project button {
   padding: 0.68rem 0.75rem;
+}
+
+.secondary-button,
+.quiet-button {
+  color: var(--ink);
+  border-color: #4b4741;
+  background: var(--surface-raised);
+}
+
+.secondary-button:hover:not(:disabled),
+.quiet-button:hover:not(:disabled) {
+  background: #302d29;
+}
+
+.archive-import {
+  margin: -0.35rem 0 1.15rem;
+}
+
+.file-button {
+  display: inline-block;
+  padding: 0.62rem 0.75rem;
+  border: 1px solid #4b4741;
+  border-radius: 0.65rem;
+  font-size: 0.78rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.file-button:has(+ .file-input:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.archive-import p {
+  margin: 0.45rem 0 0;
+  color: var(--faint);
+  font-size: 0.7rem;
+  line-height: 1.4;
 }
 
 .project-list {
@@ -389,6 +447,319 @@ input {
 .conversation-canvas p:last-child {
   color: var(--muted);
   line-height: 1.65;
+}
+
+.document-workspace {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.document-tabs {
+  padding: 0.7rem 1.35rem;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  gap: 0.45rem;
+  overflow-x: auto;
+}
+
+.document-tabs button {
+  flex: 0 0 auto;
+  padding: 0.55rem 0.72rem;
+  color: var(--muted);
+  border-color: transparent;
+  background: transparent;
+  font-size: 0.78rem;
+}
+
+.document-tabs button:hover:not(:disabled),
+.document-tabs button.selected {
+  color: var(--ink);
+  border-color: #6f4f39;
+  background: rgb(233 166 111 / 12%);
+}
+
+.editor-scroll {
+  min-height: 0;
+  padding: 1.25rem 1.35rem 2rem;
+  overflow: auto;
+}
+
+.editor-message {
+  max-width: 35rem;
+  margin: 4rem auto;
+  color: var(--muted);
+  text-align: center;
+}
+
+.editor-message p {
+  margin-bottom: 0.4rem;
+  color: var(--ink);
+  font-weight: 750;
+}
+
+.document-meta {
+  margin-bottom: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.document-meta span {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+code {
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+.notice-card {
+  margin-bottom: 1rem;
+  padding: 0.85rem;
+  border: 1px solid #4d493f;
+  border-radius: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+  background: #24221e;
+}
+
+.notice-card span {
+  flex: 1 1 16rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.conflict-card {
+  border-color: #7c4c45;
+  background: rgb(255 155 145 / 8%);
+}
+
+.structured-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9rem;
+}
+
+.structured-form.compact-form {
+  margin-bottom: 1rem;
+}
+
+.structured-form label,
+.lyric-card > label,
+.editor-actions label {
+  min-width: 0;
+  display: grid;
+  gap: 0.4rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.structured-form .wide-field {
+  grid-column: 1 / -1;
+}
+
+.structured-form textarea,
+.lyric-card textarea {
+  padding: 0.72rem;
+  resize: vertical;
+}
+
+.check-field {
+  display: flex !important;
+  align-items: center;
+  gap: 0.5rem !important;
+  color: var(--ink) !important;
+}
+
+.check-field input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--accent);
+}
+
+.repeatable-editor {
+  display: grid;
+  gap: 1rem;
+}
+
+.document-card {
+  min-width: 0;
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  background: rgb(255 255 255 / 1.5%);
+}
+
+.document-card legend {
+  padding: 0 0.4rem;
+  color: var(--accent-strong);
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+
+.document-card > .quiet-button {
+  margin-top: 0.85rem;
+  padding: 0.5rem 0.65rem;
+  font-size: 0.72rem;
+}
+
+.lyric-card {
+  display: grid;
+  grid-template-columns: minmax(9rem, 0.35fr) minmax(14rem, 1fr);
+  gap: 0.8rem;
+}
+
+.lyric-card .check-field,
+.lyric-card .field-note,
+.lyric-card .quiet-button {
+  grid-column: 1 / -1;
+}
+
+.field-note {
+  margin: 0;
+  color: var(--faint);
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.read-only-plan p {
+  color: var(--muted);
+}
+
+.read-only-plan pre {
+  max-height: 34rem;
+  margin: 0;
+  padding: 1rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  color: #d8d0c6;
+  background: #0d0c0b;
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+
+.editor-actions {
+  padding: 0.85rem 1.35rem 1rem;
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) auto;
+  gap: 0.8rem;
+  align-items: end;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.button-row button,
+.notice-card button {
+  padding: 0.6rem 0.75rem;
+}
+
+.inspector {
+  min-height: 0;
+  overflow: auto;
+}
+
+.history-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history-list li + li {
+  margin-top: 0.4rem;
+}
+
+.history-button {
+  width: 100%;
+  padding: 0.65rem;
+  color: var(--ink);
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+}
+
+.history-button:hover:not(:disabled),
+.history-button.selected {
+  border-color: #5d4c3f;
+  background: var(--surface-raised);
+}
+
+.history-button span,
+.history-button small {
+  display: block;
+}
+
+.history-button small {
+  margin-top: 0.25rem;
+  color: var(--faint);
+  font-size: 0.68rem;
+}
+
+.revision-actions {
+  margin-top: 0.9rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+}
+
+.revision-actions > p {
+  margin-bottom: 0.65rem;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.diff-view {
+  margin-top: 1rem;
+  max-height: 24rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: #0d0c0b;
+}
+
+.diff-view > p {
+  margin: 0;
+  padding: 0.85rem;
+  color: var(--faint);
+  font-size: 0.74rem;
+}
+
+.diff-line {
+  min-width: max-content;
+  padding: 0.12rem 0.4rem;
+  display: grid;
+  grid-template-columns: 1rem 1fr;
+  gap: 0.25rem;
+  color: #aaa39a;
+  font-size: 0.67rem;
+  line-height: 1.45;
+}
+
+.diff-line.added {
+  color: #b8ead7;
+  background: rgb(140 203 181 / 10%);
+}
+
+.diff-line.removed {
+  color: #ffc0ba;
+  background: rgb(255 155 145 / 10%);
+}
+
+.error-card {
+  color: var(--danger);
 }
 
 .composer {
@@ -566,6 +937,23 @@ input {
 
   .conversation {
     min-height: 38rem;
+  }
+
+  .structured-form,
+  .lyric-card,
+  .editor-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .structured-form .wide-field,
+  .lyric-card .check-field,
+  .lyric-card .field-note,
+  .lyric-card .quiet-button {
+    grid-column: auto;
+  }
+
+  .editor-actions .button-row {
+    justify-content: flex-start;
   }
 
   .project-list {

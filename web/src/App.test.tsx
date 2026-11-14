@@ -4,6 +4,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 
 import App from "./App";
+import type {
+  DocumentState,
+  DocumentType,
+  JsonObject,
+  Project,
+  Revision,
+} from "./types";
 
 function jsonResponse(body: object, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -12,7 +19,93 @@ function jsonResponse(body: object, status = 200): Response {
   });
 }
 
-function bootstrapFetch(csrfToken: string | null = null) {
+const lantern: Project = { id: "prj_one", title: "Lantern song", created_at: 1 };
+
+function brief(concept = "A lantern at dawn"): JsonObject {
+  return {
+    id: "doc_brief",
+    concept,
+    audience: "general",
+    language: "vi",
+    genres: ["acoustic"],
+    moods: ["hopeful"],
+    tempo_bpm: 88,
+    duration_seconds: 120,
+    vocal: "duet",
+    references: [],
+    exclusions: [],
+    user_lyrics: null,
+    lyrics_rights: "user_original",
+    style_description: "warm guitar",
+  };
+}
+
+function lyrics(text: string, locked: boolean): JsonObject {
+  return {
+    id: "doc_lyrics",
+    language: "vi",
+    source_rights: "user_original",
+    lines: [
+      {
+        id: "lin_verse_01",
+        section_id: "sec_verse_1",
+        text,
+        locked,
+      },
+    ],
+  };
+}
+
+function revision(
+  id: string,
+  documentType: DocumentType,
+  payload: JsonObject,
+  parentRevisionId: string | null = null,
+  reason = "initial edit",
+): Revision {
+  return {
+    id,
+    document_type: documentType,
+    parent_revision_id: parentRevisionId,
+    checksum: `checksum-${id}`,
+    actor: "usr_local",
+    reason,
+    created_at: id === "rev_one" ? 1 : 2,
+    payload,
+  };
+}
+
+function documentState(
+  documentType: DocumentType,
+  working: Revision | null,
+  accepted: Revision | null = null,
+  history: Revision[] = working === null ? [] : [working],
+): DocumentState {
+  return {
+    document_type: documentType,
+    working_revision_id: working?.id ?? null,
+    accepted_revision_id: accepted?.id ?? null,
+    working,
+    accepted,
+    history: history.map(
+      ({ id, parent_revision_id, checksum, actor, reason, created_at }) => ({
+        id,
+        parent_revision_id,
+        checksum,
+        actor,
+        reason,
+        created_at,
+      }),
+    ),
+  };
+}
+
+function bootstrapFetch(
+  document = documentState("brief", revision("rev_one", "brief", brief())),
+  projects: Project[] = [lantern],
+  selected = lantern,
+  csrfToken: string | null = null,
+) {
   const fetchMock = vi.fn<typeof fetch>();
   fetchMock
     .mockResolvedValueOnce(
@@ -23,18 +116,14 @@ function bootstrapFetch(csrfToken: string | null = null) {
         csrf_token: csrfToken,
       }),
     )
+    .mockResolvedValueOnce(jsonResponse({ items: projects, next_cursor: null }))
     .mockResolvedValueOnce(
       jsonResponse({
-        items: [{ id: "prj_one", title: "Lantern song", created_at: 1 }],
-        next_cursor: null,
-      }),
-    )
-    .mockResolvedValueOnce(
-      jsonResponse({
-        project: { id: "prj_one", title: "Lantern song", created_at: 1 },
+        project: selected,
         selections: [],
       }),
-    );
+    )
+    .mockResolvedValueOnce(jsonResponse(document));
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
@@ -42,50 +131,331 @@ function bootstrapFetch(csrfToken: string | null = null) {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  window.sessionStorage.clear();
+  window.history.replaceState({}, "", "/");
 });
 
-it("loads an accessible project workspace from typed service contracts", async () => {
+it("loads an accessible structured project workspace", async () => {
   bootstrapFetch();
   const { container } = render(<App />);
 
-  expect(await screen.findByRole("heading", { name: "Lantern song" })).not.toBeNull();
+  expect(
+    await screen.findByRole("heading", { name: "Lantern song · Brief" }),
+  ).not.toBeNull();
   expect(screen.getByText("usr_local")).not.toBeNull();
   expect(screen.getByRole("main")).not.toBeNull();
-  expect(screen.getByRole("heading", { name: "Revisions" })).not.toBeNull();
+  expect(screen.getByRole("heading", { name: "History & diff" })).not.toBeNull();
+  expect((await screen.findByLabelText("Song concept") as HTMLTextAreaElement).value).toBe(
+    "A lantern at dawn",
+  );
   expect(
     (await axe(container, { rules: { "color-contrast": { enabled: false } } })).violations,
   ).toEqual([]);
 });
 
-it("creates and selects a project without making browser state authoritative", async () => {
-  const fetchMock = bootstrapFetch("csrf-test-token");
+it("creates and selects a project with CSRF-protected service mutations", async () => {
+  const fetchMock = bootstrapFetch(undefined, undefined, undefined, "csrf-test-token");
+  const created = { id: "prj_two", title: "New horizon", created_at: 2 };
   fetchMock
-    .mockResolvedValueOnce(
-      jsonResponse({ id: "prj_two", title: "New horizon", created_at: 2 }, 201),
-    )
-    .mockResolvedValueOnce(
-      jsonResponse({
-        project: { id: "prj_two", title: "New horizon", created_at: 2 },
-        selections: [],
-      }),
-    );
+    .mockResolvedValueOnce(jsonResponse(created, 201))
+    .mockResolvedValueOnce(jsonResponse({ project: created, selections: [] }))
+    .mockResolvedValueOnce(jsonResponse(documentState("brief", null)));
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByRole("heading", { name: "Lantern song" });
+  await screen.findByRole("heading", { name: "Lantern song · Brief" });
 
   await user.type(screen.getByLabelText("New project title"), "New horizon");
   await user.click(screen.getByRole("button", { name: "Create" }));
 
-  expect(await screen.findByRole("heading", { name: "New horizon" })).not.toBeNull();
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
-  const createCall = fetchMock.mock.calls[3];
+  expect(
+    await screen.findByRole("heading", { name: "New horizon · Brief" }),
+  ).not.toBeNull();
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(7));
+  const createCall = fetchMock.mock.calls[4];
   expect(createCall?.[0]).toBe("/v1/projects");
   expect(createCall?.[1]).toMatchObject({
     method: "POST",
     body: JSON.stringify({ title: "New horizon" }),
     credentials: "same-origin",
   });
-  expect(new Headers(createCall?.[1]?.headers).get("X-CSRF-Token")).toBe("csrf-test-token");
+  expect(new Headers(createCall?.[1]?.headers).get("X-CSRF-Token")).toBe(
+    "csrf-test-token",
+  );
+});
+
+it("preserves a stale draft, compares latest, and rebases only after confirmation", async () => {
+  const first = revision("rev_one", "brief", brief(), null, "first edit");
+  const fetchMock = bootstrapFetch(documentState("brief", first));
+  fetchMock
+    .mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: {
+            code: "revision_conflict",
+            message: "The working revision changed; the submitted draft was not saved",
+            request_id: "req_conflict",
+            details: { latest_working_revision_id: "rev_two" },
+          },
+        },
+        409,
+      ),
+    )
+    .mockResolvedValueOnce(
+      jsonResponse(
+        documentState(
+          "brief",
+          revision("rev_two", "brief", brief("Server edit"), "rev_one", "server edit"),
+        ),
+      ),
+    )
+    .mockResolvedValueOnce(
+      jsonResponse(
+        documentState(
+          "brief",
+          revision(
+            "rev_three",
+            "brief",
+            brief("My preserved draft"),
+            "rev_two",
+            "edit in web studio",
+          ),
+        ),
+        201,
+      ),
+    );
+  const user = userEvent.setup();
+  render(<App />);
+  const concept = await screen.findByLabelText("Song concept");
+
+  await user.clear(concept);
+  await user.type(concept, "My preserved draft");
+  await user.click(screen.getByRole("button", { name: "Save revision" }));
+
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "newer working revision",
+  );
+  expect((screen.getByLabelText("Song concept") as HTMLTextAreaElement).value).toBe(
+    "My preserved draft",
+  );
+  await user.click(screen.getByRole("button", { name: "Compare with latest" }));
+  expect(
+    await screen.findByText("Review the latest revision against your preserved draft."),
+  ).not.toBeNull();
+  expect(screen.getByText(/Server edit/)).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Keep my draft" }));
+  await user.click(screen.getByRole("button", { name: "Save revision" }));
+
+  await waitFor(() =>
+    expect(screen.getByText("Revision safe", { selector: ".status-chip" })).not.toBeNull(),
+  );
+  const retryBody = JSON.parse(String(fetchMock.mock.calls[6]?.[1]?.body));
+  expect(retryBody.expected_working_revision_id).toBe("rev_two");
+  expect(retryBody.payload.concept).toBe("My preserved draft");
+});
+
+it("accepts and restores exact historical revisions through the inspector", async () => {
+  const first = revision("rev_one", "brief", brief("First"), null, "first edit");
+  const second = revision(
+    "rev_two",
+    "brief",
+    brief("Second"),
+    "rev_one",
+    "second edit",
+  );
+  const fetchMock = bootstrapFetch(documentState("brief", second, null, [second, first]));
+  fetchMock
+    .mockResolvedValueOnce(jsonResponse(first))
+    .mockResolvedValueOnce(jsonResponse(documentState("brief", second, first, [second, first])))
+    .mockResolvedValueOnce(
+      jsonResponse(
+        documentState(
+          "brief",
+          revision("rev_three", "brief", brief("First"), "rev_two", "restore revision rev_one"),
+          first,
+          [
+            revision(
+              "rev_three",
+              "brief",
+              brief("First"),
+              "rev_two",
+              "restore revision rev_one",
+            ),
+            second,
+            first,
+          ],
+        ),
+        201,
+      ),
+    );
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole("heading", { name: "Lantern song · Brief" });
+
+  await user.click(await screen.findByRole("button", { name: /first edit/ }));
+  await user.click(await screen.findByRole("button", { name: "Accept" }));
+  expect((await screen.findByRole("button", { name: "Accepted" }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+  await user.click(screen.getByRole("button", { name: "Restore as new" }));
+
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(7));
+  expect(fetchMock.mock.calls[5]?.[0]).toContain("/accept");
+  expect(fetchMock.mock.calls[6]?.[0]).toContain("/restore");
+  expect((screen.getByLabelText("Song concept") as HTMLTextAreaElement).value).toBe(
+    "First",
+  );
+});
+
+it("recovers project, document, and unsaved draft selection after refresh", async () => {
+  const secondProject = { id: "prj_two", title: "Moon archive", created_at: 2 };
+  const latest = revision("rev_two", "lyrics", lyrics("Server line", false), "rev_one");
+  window.history.replaceState({}, "", "/?project=prj_two&document=lyrics");
+  window.sessionStorage.setItem(
+    "melqivra:draft:prj_two:lyrics",
+    JSON.stringify({
+      base_revision_id: "rev_one",
+      payload: lyrics("Recovered line", false),
+    }),
+  );
+  const fetchMock = bootstrapFetch(
+    documentState("lyrics", latest),
+    [lantern, secondProject],
+    secondProject,
+  );
+  render(<App />);
+
+  expect(
+    await screen.findByRole("heading", { name: "Moon archive · Lyrics" }),
+  ).not.toBeNull();
+  expect(await screen.findByText("Recovered this tab’s unsaved draft.")).not.toBeNull();
+  expect((screen.getByLabelText("Lyric text") as HTMLTextAreaElement).value).toBe(
+    "Recovered line",
+  );
+  expect(fetchMock.mock.calls[2]?.[0]).toBe("/v1/projects/prj_two");
+  expect(fetchMock.mock.calls[3]?.[0]).toContain("/documents/lyrics");
+});
+
+it("imports a raw project archive and selects the authoritative response", async () => {
+  const fetchMock = bootstrapFetch();
+  const imported = { id: "prj_imported", title: "Imported song", created_at: 3 };
+  fetchMock
+    .mockResolvedValueOnce(
+      jsonResponse({ project: imported, selections: [] }, 201),
+    )
+    .mockResolvedValueOnce(jsonResponse(documentState("brief", null)));
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole("heading", { name: "Lantern song · Brief" });
+
+  const file = new File(["portable-archive"], "song.melqivra", {
+    type: "application/octet-stream",
+  });
+  await user.upload(screen.getByLabelText("Import project archive"), file);
+
+  expect(
+    await screen.findByRole("heading", { name: "Imported song · Brief" }),
+  ).not.toBeNull();
+  const importCall = fetchMock.mock.calls[4];
+  expect(importCall?.[0]).toBe("/v1/projects/import");
+  expect(importCall?.[1]?.body).toBe(file);
+  expect(new Headers(importCall?.[1]?.headers).get("Content-Type")).toBe(
+    "application/octet-stream",
+  );
+});
+
+it("edits structured blueprint sections and keeps generation plans read only", async () => {
+  const fetchMock = bootstrapFetch();
+  const blueprintPayload: JsonObject = {
+    id: "doc_blueprint",
+    sections: [
+      {
+        id: "sec_verse_1",
+        name: "Verse",
+        duration_seconds: 60,
+        energy: 0.5,
+        narrative_role: "Introduce the story",
+        instrumentation: ["guitar"],
+        delivery: "intimate",
+        transition: "build",
+        is_climax: true,
+      },
+    ],
+  };
+  fetchMock
+    .mockResolvedValueOnce(
+      jsonResponse(
+        documentState(
+          "blueprint",
+          revision("rev_blueprint", "blueprint", blueprintPayload),
+        ),
+      ),
+    )
+    .mockResolvedValueOnce(
+      jsonResponse(
+        documentState(
+          "generation_plan",
+          revision("rev_plan", "generation_plan", {
+            id: "doc_plan",
+            operation: "text_to_music",
+            take_count: 2,
+          }),
+        ),
+      ),
+    );
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByLabelText("Song concept");
+
+  await user.click(screen.getByRole("button", { name: "Blueprint" }));
+  expect((await screen.findByLabelText("Name") as HTMLInputElement).value).toBe("Verse");
+  await user.click(screen.getByRole("button", { name: "Add section" }));
+  expect(screen.getAllByLabelText("Name")).toHaveLength(2);
+  expect((screen.getByRole("button", { name: "Save revision" }) as HTMLButtonElement).disabled).toBe(
+    false,
+  );
+
+  await user.click(screen.getByRole("button", { name: "Generation plan" }));
+  expect(
+    await screen.findByText(
+      "Generation plans are compiled contracts and remain read-only in this editor.",
+    ),
+  ).not.toBeNull();
+  expect((screen.getByRole("button", { name: "Save revision" }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+});
+
+it("requires a locked lyric line to be saved unlocked before editing", async () => {
+  window.history.replaceState({}, "", "/?project=prj_one&document=lyrics");
+  const locked = revision("rev_one", "lyrics", lyrics("Protected line", true));
+  const unlocked = revision(
+    "rev_two",
+    "lyrics",
+    lyrics("Protected line", false),
+    "rev_one",
+    "edit in web studio",
+  );
+  const fetchMock = bootstrapFetch(documentState("lyrics", locked));
+  fetchMock.mockResolvedValueOnce(jsonResponse(documentState("lyrics", unlocked), 201));
+  const user = userEvent.setup();
+  render(<App />);
+  const lyricInput = await screen.findByLabelText("Lyric text");
+
+  expect((lyricInput as HTMLTextAreaElement).disabled).toBe(true);
+  await user.click(screen.getByLabelText("Lock this line"));
+  expect((lyricInput as HTMLTextAreaElement).disabled).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Save revision" }));
+
+  await waitFor(() =>
+    expect((screen.getByLabelText("Lyric text") as HTMLTextAreaElement).disabled).toBe(
+      false,
+    ),
+  );
+  const saveBody = JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body));
+  expect(saveBody.payload.lines[0]).toMatchObject({
+    text: "Protected line",
+    locked: false,
+  });
 });
 
 it("announces a safe recovery path when the service is unavailable", async () => {

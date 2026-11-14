@@ -11,8 +11,10 @@ The project is being built in evidence-gated stages. The current implementation
 includes immutable song-project revisions, a safe provider-neutral agent tool
 boundary, a CPU-only creative workflow, scoped real T4 audio adapters, and a
 durable PostgreSQL/S3 multi-user service. S08 has begun the browser studio with
-an authenticated project dashboard API and an accessible React/TypeScript shell;
-the complete browser chat-to-audio flow is not finished yet.
+an authenticated project dashboard, atomic archive import, revision-backed
+brief/blueprint/lyrics editors, locks, history/diff review, accept/restore, and
+refresh-safe draft recovery. The complete browser chat-to-audio flow is not
+finished yet.
 
 Repository: <https://github.com/HaianCao/Melqivra>
 
@@ -54,8 +56,10 @@ license does not grant redistribution rights for those assets.
 - PostgreSQL-authorized multi-process jobs, projects, approvals, audit, SSE,
   artifact publication, quotas, and disaster recovery.
 - Tenant-scoped browser session and project dashboard contracts.
-- Accessible responsive web-studio shell with locked TypeScript dependencies,
-  component tests, and production build.
+- Accessible responsive web studio with structured brief, blueprint, and lyrics
+  editors; read-only generation plans; immutable history/diff review; exact
+  accept/restore actions; lyric locks; optimistic conflict recovery; and
+  tab-scoped unsaved-draft recovery.
 
 S05 has now produced two validated 20-second HeartMuLa vocal takes through the
 durable Modal T4 path and persisted them with immutable manifests. HeartMuLa is
@@ -120,7 +124,12 @@ npm run dev
 
 Open <http://127.0.0.1:5173>. Vite proxies relative `/v1` calls to the local
 FastAPI service. The browser never receives planner, provider, database, or
-object-storage credentials.
+object-storage credentials. Project and document selection are encoded in the
+URL for refresh recovery. Unsaved editor content is kept only in tab-scoped
+session storage and is never treated as authoritative; a stale save preserves
+the draft and requires explicit comparison with the latest server revision.
+Portable project archives are uploaded as raw bounded request bodies and are
+fully validated before one atomic repository transaction.
 
 The earlier `agent-music` command remains available as a compatibility alias
 during the pre-release period.
@@ -136,8 +145,8 @@ back automatically:
 | `fake` | Deterministic CPU fake | Development and CI only |
 | `local` | Local CUDA placeholder | Fails until the S11 implementation exists |
 
-SQLite remains the safe development job store. The in-progress S07 PostgreSQL
-adapter is opt-in and never falls back to SQLite:
+SQLite remains the safe development job store. The PostgreSQL adapter is
+opt-in and never falls back to SQLite:
 
 ~~~shell
 uv sync --locked --extra postgres
