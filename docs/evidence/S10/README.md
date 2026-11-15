@@ -544,3 +544,29 @@ zero browser errors, and no horizontal overflow. No planner provider, GPU, or
 paid operation occurred for this checkpoint.
 
 Updated machine-readable evidence: `browser-acceptance-results.json`.
+
+## Completed-plan deadline recovery
+
+Checkpoint `6478188` repairs a configured-planner failure observed after the
+modern activity-shell checkpoint. The authorized turn had already committed
+validated Brief, Blueprint, Lyrics, and Generation Plan revisions and completed
+the contract-review tool, but the next loop boundary was reached after the
+240-second agent deadline. The durable chat therefore ended with the raw
+`Agent time limit exceeded` error instead of a useful final response even though
+the authoritative creative work was intact.
+
+The bounded deadline is unchanged. The harness now exposes a typed time-limit
+failure, and the configured executor tracks only authoritative diff and contract-
+review events. If the deadline arrives after those results, it emits a bounded
+warning plus a localized English/Vietnamese final response that states what was
+saved and that no audio or GPU work started. A deadline before any authoritative
+progress remains an error. This recovery does not ask the planner for an extra
+call, extend the 300-second durable chat lease, approve generation, or rewrite
+stored history.
+
+The complete checkpoint gate discovers 411 Python tests: 365 pass and 46
+expected infrastructure tests skip. Ruff and strict mypy pass on 116 source
+files; critical scheduler/job-store coverage remains 87%; wheel/sdist build and
+dependency audit pass with no known vulnerability. Focused tests cover both the
+Vietnamese completed-plan recovery and the unchanged no-progress error path. No
+new planner-provider, GPU, audio-generation, or paid operation occurred.
