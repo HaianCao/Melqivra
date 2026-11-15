@@ -9,11 +9,13 @@ from pathlib import Path
 from agent_music.creative import (
     BackendCapabilities,
     BriefRequest,
+    CreativePlanningError,
     LyricsRights,
     build_brief,
     compile_generation_plan,
     create_lyrics,
     pin_accepted_contract,
+    pin_working_contract,
     plan_blueprint,
 )
 from agent_music.domain import (
@@ -120,6 +122,14 @@ class AcceptedContractTests(unittest.TestCase):
                 revision_id=RevisionId("rev_plan"),
                 created_at=5.0,
             )
+            working_contract = pin_working_contract(
+                repository,
+                owner_id=owner,
+                project_id=project_id,
+            )
+            self.assertEqual(brief_revision.id, working_contract.brief_revision_id)
+            self.assertEqual(plan_revision.id, working_contract.plan_revision_id)
+            self.assertEqual(64, len(working_contract.checksum))
             for document_type, revision_id in (
                 (DocumentType.BRIEF, brief_revision.id),
                 (DocumentType.BLUEPRINT, blueprint_revision.id),
@@ -153,6 +163,11 @@ class AcceptedContractTests(unittest.TestCase):
                 contract,
                 pin_accepted_contract(repository, owner_id=owner, project_id=project_id),
             )
+            with self.assertRaisesRegex(
+                CreativePlanningError,
+                "does not pin the working brief",
+            ):
+                pin_working_contract(repository, owner_id=owner, project_id=project_id)
             repository.close()
 
 

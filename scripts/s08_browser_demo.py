@@ -52,8 +52,8 @@ class DeterministicStudioExecutor:
                 EventKind.TEXT,
                 {
                     "text": (
-                        "This acceptance project already has structured revisions. Review and "
-                        "accept the pending cards in chat or use Documents for manual review."
+                        "This acceptance project already has a complete structured song plan. "
+                        "You can continue editing it or explicitly start generation."
                     ),
                     "finish_reason": "stop",
                 },
@@ -138,18 +138,6 @@ class DeterministicStudioExecutor:
                     "tool_call_id": f"call_{context.turn_id}",
                 },
             )
-        for revision in (brief_revision, blueprint_revision, plan_revision):
-            yield AgentEvent(
-                EventKind.APPROVAL,
-                {
-                    "tool_name": "revision.accept",
-                    "tool_call_id": f"call_s08_accept_{revision.document_type.value}",
-                    "action": "revision.accept",
-                    "error": "Tool requires approval",
-                    "document_type": revision.document_type.value,
-                    "revision_id": str(revision.id),
-                },
-            )
         yield AgentEvent(
             EventKind.RESULT,
             {
@@ -176,11 +164,11 @@ class DeterministicStudioExecutor:
             EventKind.TEXT,
             {
                 "text": (
-                    "I created **a brief, blueprint, and generation plan** "
-                    "as working revisions.\n\n"
-                    "- Use each **Accept** button here, or review in **Documents**.\n"
-                    "- A plain `accept` works only when exactly one decision remains.\n"
-                    "- Audio generation still needs its own explicit approval.\n\n"
+                    "I created a **Brief**, **Blueprint**, and **Generation Plan** "
+                    "as the current song plan.\n\n"
+                    "- The agent can keep editing these documents without interrupting you.\n"
+                    "- Manual document review remains available in Documents.\n"
+                    "- Audio generation waits for one explicit Generate action.\n\n"
                     "Trace: `revision_contract_" + "x" * 120 + "`"
                 ),
                 "finish_reason": "stop",

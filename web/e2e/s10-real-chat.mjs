@@ -28,7 +28,9 @@ async function createProject(page, title) {
   const input = page.getByLabel("New project title");
   await input.fill(title);
   await input.press("Enter");
-  await page.getByRole("heading", { name: title, exact: true }).waitFor();
+  await page
+    .getByRole("button", { name: `Project actions for ${title}`, exact: true })
+    .waitFor();
 }
 
 async function sendTurn(page, turn) {
@@ -57,7 +59,12 @@ async function sendTurn(page, turn) {
   const finalMessage = finalMessages.nth(beforeFinals);
   await finalMessage.waitFor();
   const text = (await finalMessage.locator(".chat-markdown").textContent()) ?? "";
-  await page.getByText("Replay current", { exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Send message", exact: true }).waitFor({ timeout: 10_000 });
+  assert.doesNotMatch(
+    text,
+    /\b(?:rev|prj|approval|job|turn|call|cnv|artifact|take)[_-][a-z0-9_-]+\b/i,
+    `${turn.id} exposed an internal server identifier`,
+  );
   const afterCards = {
     system_log: await page.locator("details.system-log").count(),
     revision_approval: await page.locator(".chat-action-card.approval").count(),
@@ -86,7 +93,6 @@ const maxTurnsArgument = process.argv
   .find((argument) => argument.startsWith("--max-turns="))
   ?.slice(12);
 const maxTurns = maxTurnsArgument === undefined ? Number.MAX_SAFE_INTEGER : Number(maxTurnsArgument);
-const requireRevisionApproval = process.argv.includes("--require-revision-approval");
 if (!Number.isInteger(maxTurns) || maxTurns <= 0) {
   throw new Error("--max-turns must be a positive integer");
 }
@@ -178,13 +184,11 @@ try {
       remainingTurns -= 1;
     }
   }
-  if (requireRevisionApproval) {
-    assert.equal(
-      results.some((result) => result.cards.revision_approval > 0),
-      true,
-      "real planner turn produced no revision approval card",
-    );
-  }
+  assert.equal(
+    results.every((result) => result.cards.revision_approval === 0),
+    true,
+    "real planner conversation exposed revision approval cards",
+  );
   assert.deepEqual(browserErrors, [], `browser errors: ${JSON.stringify(browserErrors)}`);
   const summary = {
     status: "passed",

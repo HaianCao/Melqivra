@@ -86,7 +86,7 @@ from agent_music.creative import (
     CreativePlanningError,
     blueprint_from_json,
     lyrics_from_json,
-    pin_accepted_contract,
+    pin_working_contract,
 )
 from agent_music.domain import (
     ArtifactId,
@@ -264,7 +264,7 @@ class GenerationCandidateResponse(BaseModel):
 
 
 class GenerationOverviewResponse(BaseModel):
-    """Accepted revision contract and every compatible exact backend request."""
+    """Current revision contract and every compatible exact backend request."""
 
     project_id: str
     contract_checksum: str
@@ -1253,6 +1253,7 @@ def create_app(
             owner_id=owner_id,
             project_id=project_id,
             policies=generation_policies,
+            use_working_contract=True,
         )
 
     resolved_chat_executor = chat_executor
@@ -1712,12 +1713,12 @@ def create_app(
             raise ApiError(
                 status.HTTP_409_CONFLICT,
                 "generation_contract_stale",
-                "The accepted generation contract changed; review it again",
+                "The current song plan changed; review it again",
             )
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "unsupported_generation_backend",
-            "The selected backend cannot execute the accepted generation contract",
+            "The selected backend cannot execute the current song plan",
         )
 
     def get_artifact_reader() -> ArtifactReader:
@@ -3252,7 +3253,7 @@ def create_app(
         )
         try:
             contract = await asyncio.to_thread(
-                pin_accepted_contract,
+                pin_working_contract,
                 repository,
                 owner_id=principal.user_id,
                 project_id=resolved_project_id,

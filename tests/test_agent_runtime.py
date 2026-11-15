@@ -75,11 +75,57 @@ class AgentRuntimeTests(unittest.TestCase):
             )
         )
         self.assertEqual(
-            (EventKind.PROPOSAL, EventKind.DIFF, EventKind.APPROVAL, EventKind.TEXT),
+            (EventKind.PROPOSAL, EventKind.DIFF, EventKind.TEXT),
             tuple(event.kind for event in events),
         )
-        self.assertEqual("lyrics", events[2].data["document_type"])
-        self.assertEqual("rev_new", events[2].data["revision_id"])
+        self.assertEqual("rev_new", events[1].data["revision_id"])
+
+    def test_lyrics_proposal_must_be_saved_before_final_response(self) -> None:
+        registry = ToolRegistry()
+        registry.register(
+            ToolDefinition(
+                "creative.lyrics.propose",
+                "propose",
+                {"type": "object"},
+                lambda context, arguments: {"lyrics": {"id": "doc_lyrics", "lines": []}},
+                lambda context, arguments: True,
+            )
+        )
+        registry.register(
+            ToolDefinition(
+                "lyrics.edit",
+                "save",
+                {"type": "object"},
+                lambda context, arguments: {"revision_id": "rev_lyrics"},
+                lambda context, arguments: True,
+            )
+        )
+        planner = _Replies(
+            (
+                PlannerReply("", (ToolCall("propose", "creative.lyrics.propose", {}),)),
+                PlannerReply("The lyrics are saved."),
+                PlannerReply("", (ToolCall("save", "lyrics.edit", {}),)),
+                PlannerReply("The lyrics are saved."),
+            )
+        )
+
+        events = tuple(
+            AgentHarness(planner, registry).run_stream(
+                ToolContext(UserId("usr_one"), ProjectId("prj_one"), "agent"),
+                [Message(Role.USER, "write lyrics")],
+            )
+        )
+
+        self.assertEqual(
+            (
+                EventKind.PROPOSAL,
+                EventKind.RESULT,
+                EventKind.PROPOSAL,
+                EventKind.DIFF,
+                EventKind.TEXT,
+            ),
+            tuple(event.kind for event in events),
+        )
 
     def test_read_with_null_revision_is_a_result_not_a_diff(self) -> None:
         registry = ToolRegistry()

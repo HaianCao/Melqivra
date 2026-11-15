@@ -303,7 +303,7 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
               "I prepared a **revision-backed** proposal with *safe emphasis*.",
               "",
               "- Review the exact diff.",
-              "- Keep the accepted revision authoritative.",
+              "- Keep the current saved version authoritative.",
               "",
               "| Document | Status |",
               "| --- | --- |",
@@ -322,18 +322,20 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   const user = userEvent.setup();
   const { container } = render(<App />);
 
-  expect((await screen.findAllByText("System log")).length).toBeGreaterThan(0);
+  const lyricsLogLabel = await screen.findByText("lyrics.edit", { selector: "code" });
+  const lyricsLog = lyricsLogLabel.closest("details");
+  expect(lyricsLog).not.toBeNull();
   expect(container.querySelector(".studio-app.chat-mode")).not.toBeNull();
   expect(container.querySelector(".workspace.workspace-chat")).not.toBeNull();
-  expect(screen.getByRole("heading", { name: "Lyrics is ready." })).not.toBeNull();
-  expect(screen.getByRole("button", { name: "Accept Lyrics" })).not.toBeNull();
+  expect(screen.queryByText("Durable agent conversation")).toBeNull();
+  expect(screen.queryByText("Replay current")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Accept Lyrics" })).toBeNull();
+  expect(screen.queryByText("revision.accept")).toBeNull();
   expect((container.querySelectorAll("details.system-log")[0] as HTMLDetailsElement).open).toBe(
     false,
   );
-  await user.click(screen.getAllByText("System log")[0]!);
-  expect(container.querySelector(".system-log-body p")?.textContent).toContain(
-    "The agent requested the allowlisted tool",
-  );
+  await user.click(lyricsLogLabel);
+  expect(lyricsLog?.querySelector(":scope > .system-log-body > p")).toBeNull();
   expect(screen.getByText("Result", { selector: "summary" })).not.toBeNull();
   expect(screen.getByText("Treat <script>alert(1)</script> as text.")).not.toBeNull();
   expect(screen.queryByText("Authority boundary")).toBeNull();
@@ -391,7 +393,7 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   expect(screen.getByText("safe emphasis", { selector: "em" })).not.toBeNull();
   expect(screen.getByText("Review the exact diff.", { selector: "li" })).not.toBeNull();
   expect(
-    screen.getByText("Keep the accepted revision authoritative.", { selector: "li" }),
+    screen.getByText("Keep the current saved version authoritative.", { selector: "li" }),
   ).not.toBeNull();
   expect(screen.getByRole("columnheader", { name: "Document" })).not.toBeNull();
   expect(screen.getByRole("cell", { name: "Ready" })).not.toBeNull();
@@ -405,7 +407,7 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   ).toEqual([]);
 });
 
-it("accepts an exact revision in chat and keeps Documents as a manual fallback", async () => {
+it("hides historical revision approval noise from the conversation", async () => {
   window.history.replaceState({}, "", "/?project=prj_one&view=chat");
   const conversation = {
     id: "cnv_one",
@@ -416,8 +418,6 @@ it("accepts an exact revision in chat and keeps Documents as a manual fallback",
     created_at: 1,
     updated_at: 1,
   };
-  const candidate = revision("rev_candidate", "lyrics", lyrics("Candidate line", false));
-  const acceptedState = documentState("lyrics", candidate, candidate);
   const fetchMock = vi
     .fn<typeof fetch>()
     .mockResolvedValueOnce(
@@ -425,7 +425,7 @@ it("accepts an exact revision in chat and keeps Documents as a manual fallback",
         user_id: "usr_local",
         subject: "usr_local",
         authentication_method: "development_header",
-        csrf_token: "csrf-approval",
+        csrf_token: "csrf-chat",
       }),
     )
     .mockResolvedValueOnce(jsonResponse({ items: [lantern], next_cursor: null }))
@@ -440,66 +440,23 @@ it("accepts an exact revision in chat and keeps Documents as a manual fallback",
             tool_call_id: "call_accept",
             error: "Tool requires approval",
             document_type: "lyrics",
-            revision_id: candidate.id,
+            revision_id: "rev_candidate",
           }),
         ],
         next_cursor: null,
       }),
-    )
-    .mockResolvedValueOnce(
-      jsonResponse({
-        conversation: { ...conversation, active_turn_id: "turn_accept", last_event_sequence: 2 },
-        turn_id: "turn_accept",
-        replayed: false,
-      }, 202),
-    )
-    .mockResolvedValueOnce(
-      jsonResponse({
-        conversation: { ...conversation, last_event_sequence: 4, updated_at: 2 },
-        items: [
-          chatEvent(2, "user_message", { text: "accept lyrics" }),
-          chatEvent(3, "result", {
-            accepted: true,
-            document_type: "lyrics",
-            revision_id: candidate.id,
-            tool_name: "revision.accept",
-            tool_call_id: "chat_action_turn_accept",
-          }),
-          chatEvent(4, "text", { text: "Lyrics accepted." }),
-        ],
-        next_cursor: null,
-      }),
-    )
-    .mockResolvedValueOnce(jsonResponse(acceptedState));
+    );
   stubStudioFetch(fetchMock);
-  const user = userEvent.setup();
-  render(<App />);
+  const { container } = render(<App />);
 
-  expect(await screen.findByRole("heading", { name: "Lyrics is ready." })).not.toBeNull();
-  expect(screen.queryByText("Pending server object")).toBeNull();
-  expect(screen.getByText(candidate.id)).not.toBeNull();
-  expect(screen.getByText("Lyrics")).not.toBeNull();
-  await user.click(screen.getByRole("button", { name: "Accept Lyrics" }));
-  expect(
-    (await screen.findByRole("button", { name: "Accepted" }) as HTMLButtonElement).disabled,
-  ).toBe(true);
-  const acceptCall = fetchMock.mock.calls.find(([input]) => String(input).includes("/chat/messages"));
-  expect(acceptCall?.[0]).toBe("/v1/projects/prj_one/chat/messages");
-  expect(new Headers(acceptCall?.[1]?.headers).get("X-CSRF-Token")).toBe("csrf-approval");
-  expect(JSON.parse(String(acceptCall?.[1]?.body)).content).toBe("accept lyrics");
-
-  await user.click(screen.getByRole("button", { name: "Review in Documents" }));
-
-  expect(
-    await screen.findByRole("heading", { name: "Lantern song · Lyrics" }),
-  ).not.toBeNull();
-  const url = new URL(window.location.href);
-  expect(url.searchParams.get("view")).toBe("documents");
-  expect(url.searchParams.get("document")).toBe("lyrics");
-  expect(url.searchParams.get("revision")).toBe(candidate.id);
+  expect(await screen.findByLabelText("Message the studio agent")).not.toBeNull();
+  expect(container.querySelector(".chat-action-card.approval")).toBeNull();
+  expect(container.querySelector("details.system-log")).toBeNull();
+  expect(screen.queryByText("rev_candidate")).toBeNull();
+  expect(screen.queryByText("revision.accept")).toBeNull();
 });
 
-it("approves and queues one exact generation candidate directly from chat", async () => {
+it("queues one exact generation candidate from current working revisions", async () => {
   window.history.replaceState({}, "", "/?project=prj_one&view=chat");
   const conversation = {
     id: "cnv_one",
@@ -555,17 +512,17 @@ it("approves and queues one exact generation candidate directly from chat", asyn
       jsonResponse({
         project: lantern,
         selections: [
-          { document_type: "brief", working_revision_id: "rev_brief", accepted_revision_id: "rev_brief" },
-          { document_type: "blueprint", working_revision_id: "rev_blueprint", accepted_revision_id: "rev_blueprint" },
-          { document_type: "lyrics", working_revision_id: "rev_lyrics", accepted_revision_id: "rev_lyrics" },
-          { document_type: "generation_plan", working_revision_id: "rev_plan", accepted_revision_id: "rev_plan" },
+          { document_type: "brief", working_revision_id: "rev_brief", accepted_revision_id: null },
+          { document_type: "blueprint", working_revision_id: "rev_blueprint", accepted_revision_id: null },
+          { document_type: "lyrics", working_revision_id: "rev_lyrics", accepted_revision_id: null },
+          { document_type: "generation_plan", working_revision_id: "rev_plan", accepted_revision_id: null },
         ],
       }),
     )
     .mockResolvedValueOnce(
       jsonResponse({
         conversation,
-        items: [chatEvent(1, "text", { text: "The accepted contract is ready." })],
+        items: [chatEvent(1, "text", { text: "The current song plan is ready." })],
         next_cursor: null,
       }),
     )
@@ -582,7 +539,7 @@ it("approves and queues one exact generation candidate directly from chat", asyn
         conversation: { ...conversation, last_event_sequence: 4, updated_at: 2 },
         items: [
           chatEvent(2, "user_message", {
-            text: "approve and generate with heartmula_3b",
+            text: "generate with heartmula_3b",
           }),
           chatEvent(3, "result", {
             backend_id: "heartmula_3b",
@@ -603,13 +560,13 @@ it("approves and queues one exact generation candidate directly from chat", asyn
 
   await user.click(
     await screen.findByRole("button", {
-      name: "Approve and generate with heartmula_3b",
+      name: "Generate with heartmula_3b",
     }),
   );
   expect(await screen.findByRole("button", { name: "View generation progress" })).not.toBeNull();
   expect(fetchMock.mock.calls[5]?.[0]).toBe("/v1/projects/prj_one/chat/messages");
   expect(JSON.parse(String(fetchMock.mock.calls[5]?.[1]?.body)).content).toBe(
-    "approve and generate with heartmula_3b",
+    "generate with heartmula_3b",
   );
   expect(new Headers(fetchMock.mock.calls[5]?.[1]?.headers).get("X-CSRF-Token")).toBe(
     "csrf-chat-generate",

@@ -61,9 +61,16 @@ class AgentRuntimeFactoryTests(unittest.TestCase):
                 self.assertIsNotNone(executor)
                 assert executor is not None
                 self.assertEqual(
-                    HarnessLimits(max_turns=16, max_tool_calls=24, max_seconds=240.0),
+                    HarnessLimits(
+                        max_turns=16,
+                        max_tool_calls=24,
+                        max_context_tokens=32_000,
+                        max_seconds=240.0,
+                    ),
                     build_harness.call_args.args[2],
                 )
+                registry = build_harness.call_args.args[1]
+                self.assertNotIn("revision.accept", repr(registry.schemas()))
                 executor.close()
                 self.assertTrue(executions.closed)
             finally:

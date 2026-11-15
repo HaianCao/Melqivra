@@ -141,6 +141,26 @@ class CreativeToolServiceTests(unittest.TestCase):
             actor="test",
             reason="pin lyrics",
         )
+        rewritten = self.registry.invoke(
+            self.context,
+            ToolCall(
+                "rewrite_current",
+                "creative.lyrics.rewrite",
+                {"replacements": {"lin_chorus_1_01": "Bình minh đang lên"}},
+            ),
+        )
+        rewritten_payload = rewritten["lyrics"]
+        self.assertIsInstance(rewritten_payload, dict)
+        assert isinstance(rewritten_payload, dict)
+        rewritten_lines = rewritten_payload["lines"]
+        self.assertIsInstance(rewritten_lines, list)
+        assert isinstance(rewritten_lines, list)
+        chorus = next(
+            item
+            for item in rewritten_lines
+            if isinstance(item, dict) and item.get("id") == "lin_chorus_1_01"
+        )
+        self.assertEqual("Bình minh đang lên", chorus["text"])
         compile_arguments: JsonObject = {
             "document_id": "doc_plan",
             "brief_revision_id": str(brief_revision.id),
@@ -192,6 +212,17 @@ class CreativeToolServiceTests(unittest.TestCase):
         parameters = brief_schema["function"]["parameters"]  # type: ignore[index]
         self.assertFalse(parameters["additionalProperties"])  # type: ignore[index]
         self.assertIn("concept", parameters["required"])  # type: ignore[index]
+        rewrite_schema = next(
+            schema
+            for schema in self.registry.schemas()
+            if schema["function"]["name"] == "creative.lyrics.rewrite"  # type: ignore[index]
+        )
+        rewrite_parameters = rewrite_schema["function"]["parameters"]  # type: ignore[index]
+        self.assertNotIn("lyrics", rewrite_parameters["required"])  # type: ignore[index]
+        self.assertEqual(  # type: ignore[index]
+            {"type": "string"},
+            rewrite_parameters["properties"]["replacements"]["additionalProperties"],
+        )
 
     def test_brief_normalizes_integer_form_tempo_from_planner(self) -> None:
         result = self.registry.invoke(

@@ -213,12 +213,12 @@ class PendingChatActionTests(unittest.TestCase):
         )
         self.assertIn("More than one", str(text))
 
-    def test_targeted_generation_button_command_selects_exact_backend(self) -> None:
+    def test_targeted_generation_command_selects_exact_backend(self) -> None:
         first = self._candidate("heartmula_3b", "a")
         second = self._candidate("ace_step", "b")
 
         self._execute(
-            "approve and generate with ace_step",
+            "generate with ace_step",
             "msg_generate_targeted",
             candidates=(first, second),
         )

@@ -1,4 +1,4 @@
-"""Approval-bound submission of accepted generation contracts."""
+"""Approval-bound submission of immutable generation contracts."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from agent_music.creative import (
     brief_from_json,
     lyrics_from_json,
     pin_accepted_contract,
+    pin_working_contract,
 )
 from agent_music.domain import Blueprint, Brief, JsonObject, Lyrics, ProjectId, SectionId, UserId
 from agent_music.generation import (
@@ -56,7 +57,7 @@ class JobSubmitter(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class GenerationCandidate:
-    """One exact backend request derived from accepted project revisions."""
+    """One exact backend request derived from immutable project revisions."""
 
     contract: ApprovedGenerationContract
     request: MusicGenerationRequest
@@ -82,10 +83,12 @@ def build_generation_candidates(
     owner_id: UserId,
     project_id: ProjectId,
     policies: tuple[BackendPolicy, ...] = DEFAULT_BACKEND_POLICIES,
+    use_working_contract: bool = False,
 ) -> tuple[GenerationCandidate, ...]:
-    """Compile compatible exact requests from the currently accepted contract."""
+    """Compile exact requests from accepted or current working revisions."""
 
-    contract = pin_accepted_contract(repository, owner_id=owner_id, project_id=project_id)
+    contract_builder = pin_working_contract if use_working_contract else pin_accepted_contract
+    contract = contract_builder(repository, owner_id=owner_id, project_id=project_id)
     brief = brief_from_json(
         repository.revision_payload(
             repository.get_revision(
