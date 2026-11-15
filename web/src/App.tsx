@@ -642,13 +642,6 @@ function chatString(event: ChatEvent, key: string): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-function chatRevisionTarget(event: ChatEvent): RevisionReviewTarget | null {
-  const documentType = chatString(event, "document_type");
-  const revisionId = chatString(event, "revision_id");
-  if (!isDocumentType(documentType) || !isRevisionId(revisionId)) return null;
-  return { documentType, revisionId };
-}
-
 function chatStreamId(event: ChatEvent): string | null {
   const streamId = event.payload.stream_id;
   if (typeof streamId === "string") return streamId;
@@ -728,35 +721,37 @@ interface ChatTimelineMessage {
   event: ChatEvent;
 }
 
-interface ChatTimelineApproval {
-  kind: "approval";
-  event: ChatEvent;
-}
-
 interface ChatTimelineSystemLog {
   kind: "system";
   key: string;
   events: ChatEvent[];
 }
 
-type ChatTimelineItem = ChatTimelineMessage | ChatTimelineApproval | ChatTimelineSystemLog;
+type ChatTimelineItem = ChatTimelineMessage | ChatTimelineSystemLog;
+
+function chatSystemGroupKey(event: ChatEvent): string | null {
+  const toolName = chatString(event, "tool_name");
+  if (toolName === "revision.accept") return null;
+  if (toolName !== null) return `${event.turn_id}:tool:${toolName}`;
+  const action = chatString(event, "action");
+  if (action === "revision.accept") return null;
+  const callId = chatString(event, "tool_call_id");
+  return callId === null ? `event-${event.sequence}` : `${event.turn_id}:call:${callId}`;
+}
 
 function chatTimeline(events: ChatEvent[]): ChatTimelineItem[] {
   const grouped = new Map<string, ChatEvent[]>();
   for (const event of events) {
-    const action = chatString(event, "action") ?? chatString(event, "tool_name");
     if (
       event.event_type === "user_message"
       || event.event_type === "text"
       || event.event_type === "text_delta"
-      || (event.event_type === "approval" && action === "revision.accept")
     ) continue;
-    const callId = chatString(event, "tool_call_id");
-    if (callId !== null) {
-      grouped.set(callId, [...(grouped.get(callId) ?? []), event]);
-    }
+    const groupKey = chatSystemGroupKey(event);
+    if (groupKey === null) continue;
+    grouped.set(groupKey, [...(grouped.get(groupKey) ?? []), event]);
   }
-  const emittedCalls = new Set<string>();
+  const emittedGroups = new Set<string>();
   const items: ChatTimelineItem[] = [];
   for (const event of events) {
     if (
@@ -767,19 +762,10 @@ function chatTimeline(events: ChatEvent[]): ChatTimelineItem[] {
       items.push({ kind: "message", event });
       continue;
     }
-    const action = chatString(event, "action") ?? chatString(event, "tool_name");
-    if (event.event_type === "approval" && action === "revision.accept") {
-      items.push({ kind: "approval", event });
-      continue;
-    }
-    const callId = chatString(event, "tool_call_id");
-    if (callId === null) {
-      items.push({ kind: "system", key: `event-${event.sequence}`, events: [event] });
-      continue;
-    }
-    if (emittedCalls.has(callId)) continue;
-    emittedCalls.add(callId);
-    items.push({ kind: "system", key: `call-${callId}`, events: grouped.get(callId) ?? [event] });
+    const groupKey = chatSystemGroupKey(event);
+    if (groupKey === null || emittedGroups.has(groupKey)) continue;
+    emittedGroups.add(groupKey);
+    items.push({ kind: "system", key: groupKey, events: grouped.get(groupKey) ?? [event] });
   }
   return items;
 }
@@ -797,13 +783,9 @@ function SystemLog({ events }: { events: ChatEvent[] }) {
   return (
     <details className="system-log">
       <summary>
-        <span>System log</span>
-        <small>{toolName ?? events[0]?.event_type.replaceAll("_", " ") ?? "event"}</small>
+        <code>{toolName ?? events[0]?.event_type.replaceAll("_", " ") ?? "event"}</code>
       </summary>
       <div className="system-log-body">
-        {events.some((event) => event.event_type === "proposal") ? (
-          <p>The agent requested the allowlisted tool <code>{toolName ?? "unknown"}</code>.</p>
-        ) : null}
         {notices.map((event) => (
           <p key={event.sequence} className={`system-notice ${event.event_type}`}>
             {chatValue(event, "message", chatValue(event, "error", event.event_type))}
@@ -827,63 +809,6 @@ function SystemLog({ events }: { events: ChatEvent[] }) {
   );
 }
 
-function RevisionApprovalCard({
-  event,
-  accepted,
-  accepting,
-  disabled,
-  onAccept,
-  onOpenDocuments,
-}: {
-  event: ChatEvent;
-  accepted: boolean;
-  accepting: boolean;
-  disabled: boolean;
-  onAccept: (target: RevisionReviewTarget) => void;
-  onOpenDocuments: (target: RevisionReviewTarget | null) => void;
-}) {
-  const revisionTarget = chatRevisionTarget(event);
-  const label = revisionTarget === null ? "Revision" : documentNames[revisionTarget.documentType];
-  return (
-    <article className="chat-action-card approval" aria-labelledby={`event-${event.sequence}`}>
-      <div className="chat-action-copy">
-        <span className="card-kind">Ready for your decision</span>
-        <h3 id={`event-${event.sequence}`}>{label} is ready.</h3>
-        <p>
-          Review the creative change, then accept this exact revision. You can also send
-          <code> accept </code> when it is the only pending decision.
-        </p>
-      </div>
-      <div className="button-row">
-        <button
-          type="button"
-          disabled={accepted || accepting || disabled || revisionTarget === null}
-          onClick={() => {
-            if (revisionTarget !== null) onAccept(revisionTarget);
-          }}
-        >
-          {accepted ? "Accepted" : accepting ? "Accepting…" : `Accept ${label}`}
-        </button>
-        <button
-          type="button"
-          className="secondary-button"
-          onClick={() => onOpenDocuments(revisionTarget)}
-        >
-          Review in Documents
-        </button>
-      </div>
-      <details className="action-details">
-        <summary>System details</summary>
-        <dl className="card-details">
-          <div><dt>Action</dt><dd>revision.accept</dd></div>
-          <div><dt>Document</dt><dd>{label}</dd></div>
-          <div><dt>Revision</dt><dd>{revisionTarget?.revisionId ?? "Unavailable"}</dd></div>
-        </dl>
-      </details>
-    </article>
-  );
-}
-
 function GenerationChatCard({
   overview,
   jobs,
@@ -902,15 +827,15 @@ function GenerationChatCard({
   return (
     <section className="chat-action-card generation-chat-card" aria-labelledby="chat-generation-heading">
       <div className="chat-action-copy">
-        <span className="card-kind">Accepted song contract</span>
+        <span className="card-kind">Song plan complete</span>
         <h3 id="chat-generation-heading">Ready to create audio.</h3>
         <p>
-          Generation is a separate explicit decision. Each button pins one backend, request
-          checksum, source revision set, settings, and seeds before entering the durable queue.
+          This action freezes the current plan, settings, seeds, and backend before entering the
+          durable generation queue.
         </p>
       </div>
       {overview.candidates.length === 0 ? (
-        <p>No verified backend supports this accepted contract.</p>
+        <p>No verified backend supports this current song plan.</p>
       ) : (
         <div className="generation-chat-actions">
           {overview.candidates.map((candidate) => {
@@ -924,7 +849,7 @@ function GenerationChatCard({
               >
                 {busyBackend === candidate.backend_id
                   ? "Queuing…"
-                  : `Approve and generate with ${candidate.backend_id}`}
+                  : `Generate with ${candidate.backend_id}`}
               </button>
             ) : (
               <button type="button" key={candidate.backend_id} onClick={onOpenGeneration}>
@@ -974,13 +899,11 @@ function ChatStudio({
   project,
   selections,
   announce,
-  onOpenDocuments,
   onOpenGeneration,
 }: {
   project: Project;
   selections: RevisionSelection[];
   announce: (message: string) => void;
-  onOpenDocuments: (target: RevisionReviewTarget | null) => void;
   onOpenGeneration: () => void;
 }) {
   const [loadState, setLoadState] = useState<LoadState>("loading");
@@ -989,7 +912,6 @@ function ChatStudio({
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [acceptingRevisionId, setAcceptingRevisionId] = useState<string | null>(null);
   const [generationOverview, setGenerationOverview] = useState<GenerationOverview | null>(null);
   const [generationBusyBackend, setGenerationBusyBackend] = useState<string | null>(null);
   const [generationJobs, setGenerationJobs] = useState<Map<string, string>>(new Map());
@@ -1085,28 +1007,28 @@ function ChatStudio({
     }
   }, [events.length]);
 
-  const acceptedRevisionIds = new Set(
-    selections
-      .map((selection) => selection.accepted_revision_id)
-      .filter((revisionId): revisionId is string => revisionId !== null),
-  );
-  const acceptedDocuments = new Set(
-    selections
-      .filter((selection) => selection.accepted_revision_id !== null)
-      .map((selection) => selection.document_type),
-  );
+  const workingByDocument = new Map<DocumentType, string>();
+  for (const selection of selections) {
+    if (selection.working_revision_id !== null) {
+      workingByDocument.set(selection.document_type, selection.working_revision_id);
+    }
+  }
   for (const event of events) {
-    if (event.event_type !== "result" || event.payload.accepted !== true) continue;
+    if (event.event_type !== "diff") continue;
     const documentType = chatString(event, "document_type");
     const revisionId = chatString(event, "revision_id");
-    if (isDocumentType(documentType)) acceptedDocuments.add(documentType);
-    if (revisionId !== null) acceptedRevisionIds.add(revisionId);
+    if (isDocumentType(documentType) && revisionId !== null) {
+      workingByDocument.set(documentType, revisionId);
+    }
   }
   const generationReady =
-    acceptedDocuments.has("brief")
-    && acceptedDocuments.has("blueprint")
-    && acceptedDocuments.has("generation_plan");
-  const generationContractKey = [...acceptedRevisionIds].sort().join(":");
+    workingByDocument.has("brief")
+    && workingByDocument.has("blueprint")
+    && workingByDocument.has("generation_plan");
+  const generationContractKey = [...workingByDocument.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([documentType, revisionId]) => `${documentType}:${revisionId}`)
+    .join(":");
 
   useEffect(() => {
     let current = true;
@@ -1186,15 +1108,9 @@ function ChatStudio({
     }
   }
 
-  async function acceptRevision(target: RevisionReviewTarget) {
-    setAcceptingRevisionId(target.revisionId);
-    const command = `accept ${target.documentType.replaceAll("_", " ")}`;
-    if (!(await sendContent(command, false))) setAcceptingRevisionId(null);
-  }
-
   async function approveAndGenerate(candidate: GenerationCandidate) {
     setGenerationBusyBackend(candidate.backend_id);
-    const command = `approve and generate with ${candidate.backend_id}`;
+    const command = `generate with ${candidate.backend_id}`;
     if (!(await sendContent(command, false))) setGenerationBusyBackend(null);
   }
 
@@ -1207,7 +1123,6 @@ function ChatStudio({
   const active = conversation?.active_turn_id !== null && conversation !== null;
   useEffect(() => {
     if (conversation !== null && !active) {
-      setAcceptingRevisionId(null);
       setGenerationBusyBackend(null);
     }
   }, [active, conversation]);
@@ -1215,16 +1130,7 @@ function ChatStudio({
   const timeline = chatTimeline(visibleEvents);
   const atMessageLimit = draft.length >= chatMessageLimit;
   return (
-    <main className="conversation chat-workspace" aria-labelledby="chat-heading">
-        <div className="panel-heading conversation-heading">
-          <div>
-            <p className="eyebrow">Durable agent conversation</p>
-            <h2 id="chat-heading">{project.title}</h2>
-          </div>
-          <span className={active ? "status-chip active" : "status-chip"}>
-            {active ? "Agent working" : "Replay current"}
-          </span>
-        </div>
+    <main className="conversation chat-workspace" aria-label="Conversation">
         <div className="chat-scroll" aria-busy={active}>
           {loadState === "loading" ? (
             <div className="editor-message">Loading durable conversation history…</div>
@@ -1255,20 +1161,6 @@ function ChatStudio({
                     <ChatMessageCard
                       key={`${item.event.conversation_id}-${item.event.sequence}`}
                       event={item.event}
-                    />
-                  );
-                }
-                if (item.kind === "approval") {
-                  const target = chatRevisionTarget(item.event);
-                  return (
-                    <RevisionApprovalCard
-                      key={`${item.event.conversation_id}-${item.event.sequence}`}
-                      event={item.event}
-                      accepted={target !== null && acceptedRevisionIds.has(target.revisionId)}
-                      accepting={target?.revisionId === acceptingRevisionId}
-                      disabled={active || sending}
-                      onAccept={(nextTarget) => void acceptRevision(nextTarget)}
-                      onOpenDocuments={onOpenDocuments}
                     />
                   );
                 }
@@ -1585,7 +1477,7 @@ function GenerationStudio({
     return (
       <>
         <main className="conversation generation-workspace" aria-labelledby="generation-heading">
-          <div className="editor-message">Loading accepted generation contract…</div>
+          <div className="editor-message">Loading current generation contract…</div>
         </main>
         <aside className="inspector generation-queue" aria-label="Generation queue" />
       </>
@@ -1625,28 +1517,35 @@ function GenerationStudio({
             <section className="contract-card" aria-labelledby="contract-heading">
               <div className="contract-heading">
                 <div>
-                  <p className="eyebrow">Accepted source revisions</p>
+                  <p className="eyebrow">Current song plan</p>
                   <h3 id="contract-heading">Immutable generation contract</h3>
                 </div>
                 <button type="button" className="secondary-button" onClick={onOpenDocuments}>
                   Review documents
                 </button>
               </div>
-              <dl className="contract-revisions">
-                <div><dt>Brief</dt><dd>{overview.brief_revision_id}</dd></div>
-                <div><dt>Blueprint</dt><dd>{overview.blueprint_revision_id}</dd></div>
-                <div><dt>Lyrics</dt><dd>{overview.lyrics_revision_id ?? "Instrumental"}</dd></div>
-                <div><dt>Plan</dt><dd>{overview.plan_revision_id}</dd></div>
-              </dl>
-              <p className="checksum-line">
-                Contract <code>{overview.contract_checksum}</code>
+              <p>
+                The current Brief, Blueprint, Lyrics, and Generation Plan are frozen together
+                when you generate.
               </p>
+              <details className="action-details">
+                <summary>System details</summary>
+                <dl className="contract-revisions">
+                  <div><dt>Brief</dt><dd>{overview.brief_revision_id}</dd></div>
+                  <div><dt>Blueprint</dt><dd>{overview.blueprint_revision_id}</dd></div>
+                  <div><dt>Lyrics</dt><dd>{overview.lyrics_revision_id ?? "Instrumental"}</dd></div>
+                  <div><dt>Plan</dt><dd>{overview.plan_revision_id}</dd></div>
+                </dl>
+                <p className="checksum-line">
+                  Contract <code>{overview.contract_checksum}</code>
+                </p>
+              </details>
             </section>
           )}
 
           {overview?.candidates.length === 0 ? (
             <section className="notice-card error-card" role="alert">
-              <span>No verified backend supports this accepted language, duration, and vocal mode.</span>
+              <span>No verified backend supports this language, duration, and vocal mode.</span>
             </section>
           ) : (
             <section aria-labelledby="backend-heading">
@@ -3298,7 +3197,6 @@ export default function App() {
               project={selected}
               selections={selectedSelections}
               announce={setAnnouncement}
-              onOpenDocuments={openDocuments}
               onOpenGeneration={() => changeWorkspaceMode("generation")}
             />
           ) : workspaceMode === "documents" ? (

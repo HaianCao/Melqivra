@@ -445,3 +445,59 @@ makes no native-speaker or music-quality claim.
 
 Updated machine-readable evidence: `real-chat-results.json` and
 `browser-acceptance-results.json`.
+
+## Autonomous working-contract conversation
+
+Accepted ADR-0011 supersedes per-document chat confirmation for the normal
+creative workflow. The configured planner may append immutable working Brief,
+Blueprint, Lyrics, and Generation Plan revisions and immediately use them for
+dependent planning. Manual acceptance remains available in Documents as an
+optional curation marker, but chat no longer emits document approval cards or
+offers `revision.accept` to the planner. One explicit user Generate action pins
+the exact current working contract, creates the server-owned checksum-bound GPU
+approval, and enters the unchanged durable job boundary.
+
+The browser conversation now removes the redundant durable-conversation header,
+project title, and replay label. Assistant prose is scrubbed of server-only
+revision, project, tool-call, job, artifact, take, and checksum references while
+preserving ordinary creative phrases such as `call-and-response`. Historical
+revision-approval events are hidden from chat. Each visible tool entry is titled
+with its actual allowlisted tool name; its matching result is nested in a second
+collapsed disclosure. The project navigation container stays fixed while only
+the project list scrolls. A Segoe UI/system font stack replaces the previous
+mixed serif stacks.
+
+The final authorized configured-planner exercise used a real browser and ten
+sequential turns: five Vietnamese and five English steps covering Brief,
+table-based Blueprint, complete Lyrics, a narrow Lyrics revision, and Generation
+Plan. All ten turns completed with 25--35 visible streamed states and zero
+revision-approval cards. Both Blueprint turns, both narrow revisions, both plans,
+and the English Lyrics response rendered Markdown tables. Evidence stores only
+response hashes, timings, structural counts, and card counts; generated creative
+text is excluded.
+
+The run found and repaired three pipeline defects rather than masking them in
+the browser: generation overview still pinned accepted revisions, Vietnamese
+Lyrics rewrite required the planner to echo an underspecified full document, and
+the English complete-Lyrics sequence exceeded the old 8,000-token configured
+context. Working-contract pinning is now used consistently; Lyrics continuation,
+rewrite, restructure, and critique hydrate the authorized working document
+server-side with an explicit replacement mapping; the proposal-to-edit guard now
+recognizes the real `creative.lyrics.propose` tool; and configured context is
+bounded at 32,000 tokens under the unchanged turn/tool/time limits.
+
+The final complete gate discovers 407 Python tests: 361 pass and 46 expected
+infrastructure tests skip. Ruff and strict mypy pass on 116 source files;
+critical scheduler/job-store coverage remains 87%; wheel/sdist and Python/npm
+dependency audits pass. Disposable PostgreSQL 17 passes all 46 migration and
+adapter contracts. A fresh `npm ci` plus the web gate passes 19
+component/accessibility tests, strict typecheck, and production build. Chrome
+157 passes at 1440 x 1000 and 390 x 844 with autonomous working revisions,
+hidden approval cards/internal IDs, grouped logs, project-list-only scrolling,
+working-contract FakeRunner generation, 29 axe rules, zero violations, zero
+browser errors, and no horizontal overflow. No GPU, audio generation, or
+provider control-plane operation occurred. This evidence makes no native
+Vietnamese-speaker or music-quality claim.
+
+Updated machine-readable evidence: `real-chat-results.json` and
+`browser-acceptance-results.json`.

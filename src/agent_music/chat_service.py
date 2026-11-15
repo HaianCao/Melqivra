@@ -29,6 +29,36 @@ from agent_music.chat_repository import (
 )
 from agent_music.domain import JsonValue, ProjectId, UserId
 
+_INTERNAL_REFERENCE_PREFIX = r"rev|prj|approval|job|turn|call|cnv|artifact|take"
+_INTERNAL_REFERENCE_PATTERN = (
+    rf"(?:{_INTERNAL_REFERENCE_PREFIX})_"
+    r"[A-Za-z0-9][A-Za-z0-9_-]{2,}"
+    r"|call-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+)
+_INTERNAL_REFERENCE = re.compile(rf"\b(?:{_INTERNAL_REFERENCE_PATTERN})\b", re.IGNORECASE)
+_INTERNAL_REFERENCE_PARENTHETICAL = re.compile(
+    rf"\s*\((?:`)?(?:{_INTERNAL_REFERENCE_PATTERN})(?:`)?\)",
+    re.IGNORECASE,
+)
+_LABELED_INTERNAL_REFERENCE = re.compile(
+    r"\b(?P<label>revision|brief|blueprint|lyrics|generation plan|project|approval|job|"
+    r"turn|tool call|call|conversation|artifact|take)\s*(?::|#)?\s*(?:`)?"
+    rf"(?:{_INTERNAL_REFERENCE_PATTERN})(?:`)?",
+    re.IGNORECASE,
+)
+_CHECKSUM_REFERENCE = re.compile(r"\b[0-9a-f]{64}\b", re.IGNORECASE)
+_REFERENCE_LABELS = {
+    "rev": "the saved version",
+    "prj": "this project",
+    "approval": "the approval",
+    "job": "the queued job",
+    "turn": "the conversation step",
+    "call": "the tool action",
+    "cnv": "the conversation",
+    "artifact": "the generated artifact",
+    "take": "the generated take",
+}
+
 
 class ChatExecutor(Protocol):
     """Bounded agent execution contract used by the durable chat service."""
@@ -215,13 +245,14 @@ class ChatService:
                     text = event.data.get("text")
                     if not isinstance(text, str) or not text.strip():
                         raise PlannerError("Planner returned an empty final response")
+                    text = _sanitize_assistant_text(text)
                     self._publish_text_response(
                         owner_id=owner_id,
                         project_id=project_id,
                         user_turn_id=user_turn_id,
                         lease_token=lease_token,
                         text=text,
-                        final_payload=event.data,
+                        final_payload={**event.data, "text": text},
                         is_cancelled=is_cancelled,
                     )
                     emitted_text = True
@@ -404,3 +435,25 @@ def _response_chunks(text: str, *, target_words: int, max_chunks: int) -> tuple[
         "".join(word_units[index : index + words_per_chunk])
         for index in range(0, len(word_units), words_per_chunk)
     )
+
+
+def _sanitize_assistant_text(text: str) -> str:
+    """Keep server identifiers out of normal user-facing assistant prose."""
+
+    without_parentheticals = _INTERNAL_REFERENCE_PARENTHETICAL.sub("", text)
+    without_labeled_identifiers = _LABELED_INTERNAL_REFERENCE.sub(
+        lambda match: match.group("label"),
+        without_parentheticals,
+    )
+
+    def replace_reference(match: re.Match[str]) -> str:
+        identifier = match.group(0)
+        separator = "_" if "_" in identifier else "-"
+        kind = identifier.split(separator, maxsplit=1)[0].casefold()
+        return _REFERENCE_LABELS[kind]
+
+    without_identifiers = _INTERNAL_REFERENCE.sub(
+        replace_reference,
+        without_labeled_identifiers,
+    )
+    return _CHECKSUM_REFERENCE.sub("the request checksum", without_identifiers)

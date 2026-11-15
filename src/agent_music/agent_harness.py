@@ -424,7 +424,7 @@ class HarnessLimits:
 _PROPOSAL_EDIT_TOOLS = {
     "creative.brief.propose": "brief.edit",
     "creative.blueprint.propose": "blueprint.edit",
-    "creative.lyrics.generate": "lyrics.edit",
+    "creative.lyrics.propose": "lyrics.edit",
     "creative.lyrics.continue": "lyrics.edit",
     "creative.lyrics.restructure": "lyrics.edit",
     "creative.lyrics.rewrite": "lyrics.edit",
@@ -432,7 +432,6 @@ _PROPOSAL_EDIT_TOOLS = {
 }
 
 _REVISION_DOCUMENT_TYPES = frozenset({"brief", "blueprint", "lyrics", "generation_plan"})
-_REVISION_EDIT_TOOLS = frozenset(f"{name}.edit" for name in _REVISION_DOCUMENT_TYPES)
 
 
 def _approval_event_data(call: ToolCall) -> JsonObject:
@@ -590,21 +589,6 @@ class AgentHarness:
                 event_data["tool_name"] = call.name
                 event_data["tool_call_id"] = call.id
                 yield AgentEvent(event_kind, event_data)
-                if (
-                    event_kind is EventKind.DIFF
-                    and call.name in _REVISION_EDIT_TOOLS
-                    and isinstance(revision_id, str)
-                ):
-                    yield AgentEvent(
-                        EventKind.APPROVAL,
-                        {
-                            "tool_name": "revision.accept",
-                            "tool_call_id": f"{call.id}_accept",
-                            "action": "revision.accept",
-                            "document_type": call.name.removesuffix(".edit"),
-                            "revision_id": revision_id,
-                        },
-                    )
         raise PlannerError("Agent turn limit exceeded")
 
     @staticmethod

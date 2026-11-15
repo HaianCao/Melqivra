@@ -249,8 +249,11 @@ async function inspectChatLayout(page) {
   return page.evaluate(() => {
     const chat = document.querySelector(".chat-scroll");
     const conversation = document.querySelector(".conversation");
+    const projectNavigation = document.querySelector(".project-navigation");
+    const projectList = document.querySelector(".project-list");
     if (!(chat instanceof HTMLElement)) throw new Error("Chat scroll container is unavailable");
     if (!(conversation instanceof HTMLElement)) throw new Error("Conversation container is unavailable");
+    if (!(projectNavigation instanceof HTMLElement)) throw new Error("Project navigation is unavailable");
     return {
       viewportWidth: window.innerWidth,
       documentScrollWidth: document.documentElement.scrollWidth,
@@ -260,6 +263,9 @@ async function inspectChatLayout(page) {
       chatScrollWidth: chat.scrollWidth,
       chatOverflowX: getComputedStyle(chat).overflowX,
       conversationClientWidth: conversation.clientWidth,
+      projectNavigationOverflowY: getComputedStyle(projectNavigation).overflowY,
+      projectListOverflowY:
+        projectList instanceof HTMLElement ? getComputedStyle(projectList).overflowY : null,
     };
   });
 }
@@ -342,7 +348,9 @@ async function main() {
     const lifecycleTitle = `Project lifecycle ${Date.now()}`;
     await page.getByLabel("New project title").fill(lifecycleTitle);
     await page.getByLabel("New project title").press("Enter");
-    await page.getByRole("heading", { name: lifecycleTitle, exact: true }).waitFor();
+    await page
+      .getByRole("button", { name: `Project actions for ${lifecycleTitle}`, exact: true })
+      .waitFor();
     assert.equal(
       await page.getByRole("button", { name: `Rename ${lifecycleTitle}`, exact: true }).count(),
       0,
@@ -354,7 +362,9 @@ async function main() {
     const renamedLifecycleTitle = `${lifecycleTitle} renamed`;
     await page.getByLabel("Project title", { exact: true }).fill(renamedLifecycleTitle);
     await page.getByRole("button", { name: "Save name", exact: true }).click();
-    await page.getByRole("heading", { name: renamedLifecycleTitle, exact: true }).waitFor();
+    await page
+      .getByRole("button", { name: `Project actions for ${renamedLifecycleTitle}`, exact: true })
+      .waitFor();
     await page
       .getByRole("button", { name: `Project actions for ${renamedLifecycleTitle}`, exact: true })
       .click();
@@ -363,7 +373,9 @@ async function main() {
       .click();
     await page.getByRole("button", { name: "Keep project", exact: true }).click();
     assert.equal(
-      await page.getByRole("heading", { name: renamedLifecycleTitle, exact: true }).count(),
+      await page
+        .getByRole("button", { name: `Project actions for ${renamedLifecycleTitle}`, exact: true })
+        .count(),
       1,
     );
     await page
@@ -378,7 +390,9 @@ async function main() {
     const projectTitle = `S08 CLI acceptance ${Date.now()}`;
     await page.getByLabel("New project title").fill(projectTitle);
     await page.getByLabel("New project title").press("Enter");
-    await page.getByRole("heading", { name: projectTitle, exact: true }).waitFor();
+    await page
+      .getByRole("button", { name: `Project actions for ${projectTitle}`, exact: true })
+      .waitFor();
 
     const composer = page.getByLabel("Message the studio agent");
     const composerLayout = () => composer.evaluate(async (element) => {
@@ -445,7 +459,7 @@ async function main() {
       `agent response did not visibly progress word by word: ${JSON.stringify([...streamedStates])}`,
     );
     await agentMessage
-      .getByText("I created a brief, blueprint, and generation plan as working revisions.", {
+      .getByText("I created a Brief, Blueprint, and Generation Plan as the current song plan.", {
         exact: false,
       })
       .waitFor();
@@ -453,6 +467,10 @@ async function main() {
       hasText: "demo.plan_synthetic_instrumental",
     });
     assert.equal(await plannerLog.count(), 1);
+    assert.equal(
+      await plannerLog.locator(":scope > summary code").textContent(),
+      "demo.plan_synthetic_instrumental",
+    );
     assert.equal(await plannerLog.evaluate((element) => element.open), false);
     assert.equal(await plannerLog.getByText("Result", { exact: true }).count(), 1);
     assert.equal(await plannerLog.locator("details.system-result").evaluate((element) => element.open), false);
@@ -467,11 +485,18 @@ async function main() {
     assert.equal(await agentMessage.locator("li").count(), 3);
     assert.equal(await page.getByText("Authority boundary", { exact: true }).count(), 0);
     assert.equal(await page.getByText("Pending server object", { exact: true }).count(), 0);
+    assert.equal(await page.locator(".chat-action-card.approval").count(), 0);
+    assert.doesNotMatch(
+      (await agentMessage.textContent()) ?? "",
+      /\b(?:rev|prj|approval|job|turn|call|cnv|artifact|take)[_-][a-z0-9_-]+\b/i,
+    );
     const desktopChatLayout = await inspectChatLayout(page);
     assert.equal(desktopChatLayout.documentScrollWidth <= desktopChatLayout.viewportWidth + 1, true);
     assert.equal(desktopChatLayout.chatScrollWidth <= desktopChatLayout.chatClientWidth + 1, true);
     assert.equal(desktopChatLayout.bodyScrollHeight <= desktopChatLayout.viewportHeight + 1, true);
     assert.equal(desktopChatLayout.chatOverflowX, "hidden");
+    assert.equal(desktopChatLayout.projectNavigationOverflowY, "hidden");
+    assert.equal(desktopChatLayout.projectListOverflowY, "auto");
     await page.getByRole("button", { name: "Collapse project workspace", exact: true }).click();
     await page.getByRole("button", { name: "Collapse take library", exact: true }).click();
     const focusedChatLayout = await inspectChatLayout(page);
@@ -498,29 +523,25 @@ async function main() {
     assert.equal(narrowChatLayout.chatOverflowX, "hidden");
     await page.setViewportSize({ width: 1440, height: 1000 });
 
-    const reviewRevision = page.getByRole("button", {
-      name: "Review in Documents",
+    const selectedProjectId = new URL(page.url()).searchParams.get("project");
+    assert.notEqual(selectedProjectId, null);
+    const generationOverview = await (
+      await authorizedFetch(apiUrl, `/v1/projects/${selectedProjectId}/generation`)
+    ).json();
+    assert.equal(generationOverview.candidates.length, 1);
+    const generateButton = page.getByRole("button", {
+      name: "Generate with fake_studio",
       exact: true,
-    }).first();
-    await reviewRevision.focus();
-    await page.keyboard.press("Enter");
-    await page.getByRole("heading", { name: `${projectTitle} · Brief`, exact: true }).waitFor();
-    const approvalRoute = new URL(page.url());
-    assert.equal(approvalRoute.searchParams.get("view"), "documents");
-    assert.equal(approvalRoute.searchParams.get("document"), "brief");
-    assert.match(approvalRoute.searchParams.get("revision") ?? "", /^rev_/);
-    await page.getByRole("button", { name: "Conversation", exact: true }).click();
-    for (const label of ["Brief", "Blueprint", "Generation plan"]) {
-      const card = page.locator(".chat-action-card.approval").filter({
-        has: page.getByRole("heading", { name: `${label} is ready.`, exact: true }),
-      });
-      await card.getByRole("button", { name: `Accept ${label}`, exact: true }).click();
-      await card.getByRole("button", { name: "Accepted", exact: true }).waitFor();
+    });
+    try {
+      await generateButton.waitFor({ timeout: 30_000 });
+    } catch (error) {
+      throw new Error(
+        `Chat generation control did not appear: ${await page.locator(".chat-events").textContent()}`,
+        { cause: error },
+      );
     }
-    assert.equal(await page.getByRole("button", { name: "Accepted", exact: true }).count(), 3);
-    await page
-      .getByRole("button", { name: "Approve and generate with fake_studio", exact: true })
-      .click();
+    await generateButton.click();
     try {
       await page.getByRole("button", { name: "View generation progress", exact: true }).waitFor();
     } catch (error) {
@@ -928,13 +949,16 @@ async function main() {
       composer_max_length_guard: "passed",
       enter_to_send_shift_enter_newline: "passed",
       durable_agent_response_streaming: "passed",
-      chat_revision_approval_route: "passed",
+      autonomous_working_revision_flow: "passed",
+      revision_approval_cards_hidden: "passed",
       chat_exact_confirmation_commands: "passed",
       chat_action_buttons_durable: "passed",
       collapsed_grouped_system_logs: "passed",
+      internal_identifiers_hidden: "passed",
+      project_list_only_scroll: "passed",
       markdown_rendering: "passed",
       chat_viewport_pinned: "passed",
-      exact_approval_and_generation: "passed",
+      working_contract_generation: "passed",
       playable_takes: stage === "s09" ? 3 : 2,
       reload_recovery: "passed",
       horizontal_overflow: false,

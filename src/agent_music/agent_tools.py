@@ -27,7 +27,12 @@ class ProjectToolService:
         self._read_takes = read_takes or (lambda context: ())
         self._read_jobs = read_jobs or (lambda context: ())
 
-    def register(self, registry: ToolRegistry) -> None:
+    def register(
+        self,
+        registry: ToolRegistry,
+        *,
+        include_revision_accept: bool = True,
+    ) -> None:
         registry.register(
             ToolDefinition(
                 "project.read",
@@ -78,27 +83,28 @@ class ProjectToolService:
                     self._owns_project,
                 )
             )
-        registry.register(
-            ToolDefinition(
-                "revision.accept",
-                (
-                    "Propose acceptance of one reviewed working revision. The server may resolve "
-                    "an exact user chat confirmation or the revision's Accept button; the planner "
-                    "cannot grant approval itself."
-                ),
-                _object_schema(
-                    {
-                        "document_type": {"type": "string"},
-                        "revision_id": {"type": "string"},
-                        "expected_working_id": {"type": "string"},
-                    },
-                    ("document_type", "revision_id", "expected_working_id"),
-                ),
-                self._revision_accept,
-                self._owns_project,
-                approval_action="revision.accept",
+        if include_revision_accept:
+            registry.register(
+                ToolDefinition(
+                    "revision.accept",
+                    (
+                        "Propose acceptance of one reviewed working revision. The server may "
+                        "resolve an exact user chat confirmation or the revision's Accept button; "
+                        "the planner cannot grant approval itself."
+                    ),
+                    _object_schema(
+                        {
+                            "document_type": {"type": "string"},
+                            "revision_id": {"type": "string"},
+                            "expected_working_id": {"type": "string"},
+                        },
+                        ("document_type", "revision_id", "expected_working_id"),
+                    ),
+                    self._revision_accept,
+                    self._owns_project,
+                    approval_action="revision.accept",
+                )
             )
-        )
         registry.register(
             ToolDefinition(
                 "revision.restore",

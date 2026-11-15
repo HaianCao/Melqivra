@@ -52,6 +52,10 @@ class CreativeToolService:
             "type": "object",
             "additionalProperties": string_list,
         }
+        line_replacements: JsonObject = {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+        }
         self._register(
             registry,
             "creative.brief.propose",
@@ -110,42 +114,42 @@ class CreativeToolService:
             ("document_id", "candidates"),
             self._lyrics,
         )
-        for name, description, payload_name, handler in (
+        self._register(
+            registry,
+            "creative.lyrics.continue",
             (
-                "creative.lyrics.continue",
-                "Append lines while preserving stable IDs.",
-                "additions",
-                self._continue,
+                "Append lines to the current working Lyrics while preserving stable IDs. "
+                "Map each section ID directly to a list of new line strings."
             ),
+            {"lyrics": document, "additions": section_lines},
+            ("additions",),
+            self._continue,
+        )
+        self._register(
+            registry,
+            "creative.lyrics.rewrite",
             (
-                "creative.lyrics.rewrite",
-                "Rewrite only unlocked lyric lines.",
-                "replacements",
-                self._rewrite,
+                "Rewrite only unlocked lines in the current working Lyrics. Map each existing "
+                "lyric line ID directly to its replacement text string; omit unchanged lines."
             ),
-        ):
-            self._register(
-                registry,
-                name,
-                description,
-                {"lyrics": document, payload_name: document},
-                ("lyrics", payload_name),
-                handler,
-            )
+            {"lyrics": document, "replacements": line_replacements},
+            ("replacements",),
+            self._rewrite,
+        )
         self._register(
             registry,
             "creative.lyrics.restructure",
-            "Reorder lyric sections without mutation.",
+            "Reorder sections in the current working Lyrics without mutation.",
             {"lyrics": document, "section_order": string_list},
-            ("lyrics", "section_order"),
+            ("section_order",),
             self._restructure,
         )
         self._register(
             registry,
             "creative.lyrics.critique",
-            "Analyze lyric singability and language warnings.",
+            "Analyze the current working Lyrics for singability and language warnings.",
             {"lyrics": document},
-            ("lyrics",),
+            (),
             self._critique,
         )
         capabilities_schema = _object_schema(
@@ -308,7 +312,15 @@ class CreativeToolService:
         return {"lyrics": to_json_object(lyrics)}
 
     def _continue(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
-        lyrics = lyrics_from_json(_object(arguments, "lyrics"))
+        lyrics = lyrics_from_json(
+            self._working_or_argument_payload(
+                context,
+                arguments,
+                document_type=DocumentType.LYRICS,
+                argument_name="lyrics",
+                fallback_document_id=DocumentId("doc_lyrics"),
+            )
+        )
         raw_additions = _object(arguments, "additions")
         additions: dict[SectionId, tuple[str, ...]] = {}
         for key, value in raw_additions.items():
@@ -318,7 +330,15 @@ class CreativeToolService:
         return {"lyrics": to_json_object(continue_lyrics(lyrics, additions))}
 
     def _rewrite(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
-        lyrics = lyrics_from_json(_object(arguments, "lyrics"))
+        lyrics = lyrics_from_json(
+            self._working_or_argument_payload(
+                context,
+                arguments,
+                document_type=DocumentType.LYRICS,
+                argument_name="lyrics",
+                fallback_document_id=DocumentId("doc_lyrics"),
+            )
+        )
         raw_replacements = _object(arguments, "replacements")
         replacements = {
             LyricLineId(key): _mapping_string(raw_replacements, key) for key in raw_replacements
@@ -326,12 +346,28 @@ class CreativeToolService:
         return {"lyrics": to_json_object(constrained_rewrite(lyrics, replacements))}
 
     def _restructure(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
-        lyrics = lyrics_from_json(_object(arguments, "lyrics"))
+        lyrics = lyrics_from_json(
+            self._working_or_argument_payload(
+                context,
+                arguments,
+                document_type=DocumentType.LYRICS,
+                argument_name="lyrics",
+                fallback_document_id=DocumentId("doc_lyrics"),
+            )
+        )
         order = tuple(SectionId(value) for value in _strings(arguments, "section_order"))
         return {"lyrics": to_json_object(restructure_lyrics(lyrics, order))}
 
     def _critique(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
-        lyrics = lyrics_from_json(_object(arguments, "lyrics"))
+        lyrics = lyrics_from_json(
+            self._working_or_argument_payload(
+                context,
+                arguments,
+                document_type=DocumentType.LYRICS,
+                argument_name="lyrics",
+                fallback_document_id=DocumentId("doc_lyrics"),
+            )
+        )
         return {"warnings": [to_json_object(warning) for warning in critique_lyrics(lyrics)]}
 
     def _compile(self, context: ToolContext, arguments: JsonObject) -> JsonObject:

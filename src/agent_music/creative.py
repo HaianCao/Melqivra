@@ -659,38 +659,79 @@ def pin_accepted_contract(
     """Resolve and checksum one fully accepted immutable generation contract."""
 
     index = repository.get_index(owner_id=owner_id, project_id=project_id)
-    accepted = {
+    revisions = {
         selection.document_type: selection.accepted_revision_id
         for selection in index.selections
         if selection.accepted_revision_id is not None
     }
+    return _pin_generation_contract(
+        repository,
+        owner_id=owner_id,
+        project_id=project_id,
+        revisions=revisions,
+        selection_name="accepted",
+    )
+
+
+def pin_working_contract(
+    repository: ProjectRepository,
+    *,
+    owner_id: UserId,
+    project_id: ProjectId,
+) -> ApprovedGenerationContract:
+    """Resolve and checksum the exact current immutable working contract."""
+
+    index = repository.get_index(owner_id=owner_id, project_id=project_id)
+    revisions = {
+        selection.document_type: selection.working_revision_id
+        for selection in index.selections
+        if selection.working_revision_id is not None
+    }
+    return _pin_generation_contract(
+        repository,
+        owner_id=owner_id,
+        project_id=project_id,
+        revisions=revisions,
+        selection_name="working",
+    )
+
+
+def _pin_generation_contract(
+    repository: ProjectRepository,
+    *,
+    owner_id: UserId,
+    project_id: ProjectId,
+    revisions: Mapping[DocumentType, RevisionId],
+    selection_name: str,
+) -> ApprovedGenerationContract:
     for required in (DocumentType.BRIEF, DocumentType.BLUEPRINT, DocumentType.GENERATION_PLAN):
-        if required not in accepted:
-            raise CreativePlanningError(f"Missing accepted {required.value} revision")
-    brief_id = accepted[DocumentType.BRIEF]
-    blueprint_id = accepted[DocumentType.BLUEPRINT]
-    plan_id = accepted[DocumentType.GENERATION_PLAN]
-    lyrics_id = accepted.get(DocumentType.LYRICS)
+        if required not in revisions:
+            raise CreativePlanningError(f"Missing {selection_name} {required.value} revision")
+    brief_id = revisions[DocumentType.BRIEF]
+    blueprint_id = revisions[DocumentType.BLUEPRINT]
+    plan_id = revisions[DocumentType.GENERATION_PLAN]
+    lyrics_id = revisions.get(DocumentType.LYRICS)
     plan_revision = repository.get_revision(
         owner_id=owner_id, project_id=project_id, revision_id=plan_id
     )
     payload = repository.revision_payload(plan_revision)
     if payload.get("brief_revision_id") != str(brief_id):
-        raise CreativePlanningError("Generation plan does not pin the accepted brief")
+        raise CreativePlanningError(f"Generation plan does not pin the {selection_name} brief")
     if payload.get("blueprint_revision_id") != str(blueprint_id):
-        raise CreativePlanningError("Generation plan does not pin the accepted blueprint")
+        raise CreativePlanningError(f"Generation plan does not pin the {selection_name} blueprint")
     expected_lyrics = str(lyrics_id) if lyrics_id else None
     if payload.get("lyrics_revision_id") != expected_lyrics:
-        raise CreativePlanningError("Generation plan does not pin the accepted lyrics")
+        raise CreativePlanningError(f"Generation plan does not pin the {selection_name} lyrics")
     revision_ids = (brief_id, blueprint_id, *(tuple([lyrics_id]) if lyrics_id else ()), plan_id)
-    revisions = [
+    resolved_revisions = [
         repository.get_revision(owner_id=owner_id, project_id=project_id, revision_id=item)
         for item in revision_ids
     ]
     checksum_payload: JsonObject = {
         "project_id": str(project_id),
         "revisions": [
-            {"id": str(revision.id), "checksum": revision.checksum} for revision in revisions
+            {"id": str(revision.id), "checksum": revision.checksum}
+            for revision in resolved_revisions
         ],
     }
     checksum = hashlib.sha256(canonical_json(checksum_payload).encode("utf-8")).hexdigest()

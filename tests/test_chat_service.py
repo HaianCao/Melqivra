@@ -61,6 +61,21 @@ class _CardExecutor:
         )
 
 
+class _TextExecutor:
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def run_stream(
+        self,
+        context: ToolContext,
+        messages: Sequence[Message],
+        *,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> Iterator[AgentEvent]:
+        del context, messages, is_cancelled
+        yield AgentEvent(EventKind.TEXT, {"text": self._text, "finish_reason": "stop"})
+
+
 class ChatServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
@@ -173,6 +188,43 @@ class ChatServiceTests(unittest.TestCase):
         ).items
         self.assertEqual(ChatEventKind.RECOVERY, events[-1].event_type)
         self.assertEqual("response_cancelled", events[-1].payload["code"])
+
+    def test_assistant_prose_hides_internal_server_identifiers(self) -> None:
+        service = ChatService(
+            self.chats,
+            _TextExecutor(
+                "Brief (rev_3625e979), project prj_private, job job_private, "
+                + "checksum "
+                + "a" * 64
+                + "; keep call-and-response, take-home, and job-ready wording"
+            ),
+            stream_interval_seconds=0,
+        )
+        claim = service.submit(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            content="Summarize the saved plan.",
+            client_message_id="msg_sanitize_identifiers",
+        )
+        service.execute_turn(owner_id=self.owner, project_id=self.project_id, claim=claim)
+
+        events = service.replay(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            after_sequence=0,
+            limit=100,
+        ).items
+        response = next(
+            str(event.payload["text"]) for event in events if event.event_type is ChatEventKind.TEXT
+        )
+        self.assertEqual(
+            (
+                "Brief, project, job, checksum the request checksum; keep "
+                "call-and-response, take-home, and job-ready wording"
+            ),
+            response,
+        )
+        self.assertNotRegex(response, r"(?:rev|prj|job)_")
 
     def test_cancellation_during_text_stream_keeps_partial_deltas_without_history_turn(
         self,

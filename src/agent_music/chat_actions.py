@@ -71,7 +71,8 @@ _DOCUMENT_COMMANDS = {
     "generation plan": DocumentType.GENERATION_PLAN,
 }
 _TARGETED_GENERATION = re.compile(
-    r"^approve and generate with (?P<backend>[a-z0-9][a-z0-9_.-]{0,99})$"
+    r"^(?:approve and generate|generate) with "
+    r"(?P<backend>[a-z0-9][a-z0-9_.-]{0,99})$"
 )
 
 
@@ -263,8 +264,8 @@ class PendingChatActionResolver:
             )
         except (CreativePlanningError, KeyError, ValueError):
             return _text_events(
-                "Audio generation is not ready yet. Accept the current Brief, Blueprint, "
-                "Lyrics when required, and Generation plan first."
+                "Audio generation is not ready yet. Ask me to complete the Brief, Blueprint, "
+                "Lyrics when needed, and Generation plan first."
             )
         if backend_id is not None:
             candidates = tuple(
@@ -275,18 +276,18 @@ class PendingChatActionResolver:
         if not candidates:
             if backend_id is not None:
                 return _text_events(
-                    "That exact generation backend is no longer available for the accepted "
-                    "contract. I did not schedule GPU work."
+                    "That exact generation backend is no longer available for the current "
+                    "song plan. I did not schedule GPU work."
                 )
             return _text_events(
-                "No verified backend supports this accepted language, duration, and vocal "
+                "No verified backend supports this language, duration, and vocal "
                 "mode. I did not schedule GPU work."
             )
         if len(candidates) > 1:
             backends = ", ".join(candidate.backend.backend_id for candidate in candidates)
             return _text_events(
                 "More than one exact generation backend is available: "
-                f"{backends}. Choose an Approve and generate button for the backend you want."
+                f"{backends}. Choose the Generate button for the backend you want."
             )
         candidate = candidates[0]
         service = GenerationSubmissionService(self._approvals, self._jobs)
