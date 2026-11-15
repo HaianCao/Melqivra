@@ -421,6 +421,10 @@ class HarnessLimits:
     max_repeated_failures: int = 2
 
 
+class AgentTimeLimitError(PlannerError):
+    """The bounded agent deadline expired before a final planner response."""
+
+
 _PROPOSAL_EDIT_TOOLS = {
     "creative.brief.propose": "brief.edit",
     "creative.blueprint.propose": "blueprint.edit",
@@ -508,7 +512,7 @@ class AgentHarness:
         for _ in range(self._limits.max_turns):
             self._check_cancelled(is_cancelled)
             if time.monotonic() - started > self._limits.max_seconds:
-                raise PlannerError("Agent time limit exceeded")
+                raise AgentTimeLimitError("Agent time limit exceeded")
             if self._estimated_tokens(conversation) > self._limits.max_context_tokens:
                 raise PlannerError("Agent token limit exceeded")
             reply = self._planner.complete(conversation, self._registry.schemas())
