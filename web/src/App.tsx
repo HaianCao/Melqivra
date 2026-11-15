@@ -979,7 +979,7 @@ function SystemLog({ events }: { events: ChatEvent[] }) {
   );
 }
 
-function GenerationChatCard({
+function GenerationChatActions({
   overview,
   jobs,
   busyBackend,
@@ -994,45 +994,29 @@ function GenerationChatCard({
   onGenerate: (candidate: GenerationCandidate) => void;
   onOpenGeneration: () => void;
 }) {
+  if (overview.candidates.length === 0) return null;
   return (
-    <section className="chat-action-card generation-chat-card" aria-labelledby="chat-generation-heading">
-      <div className="chat-action-copy">
-        <span className="card-kind">Song plan complete</span>
-        <h3 id="chat-generation-heading">Ready to create audio.</h3>
-        <p>
-          This action freezes the current plan, settings, seeds, and backend before entering the
-          durable generation queue.
-        </p>
-      </div>
-      {overview.candidates.length === 0 ? (
-        <p>No verified backend supports this current song plan.</p>
-      ) : (
-        <div className="generation-chat-actions">
-          {overview.candidates.map((candidate) => {
-            const jobId = jobs.get(candidate.backend_id);
-            return jobId === undefined ? (
-              <button
-                type="button"
-                key={candidate.backend_id}
-                disabled={disabled || busyBackend !== null}
-                onClick={() => onGenerate(candidate)}
-              >
-                {busyBackend === candidate.backend_id
-                  ? "Queuing…"
-                  : `Generate with ${backendDisplayName(candidate.backend_id)}`}
-              </button>
-            ) : (
-              <button type="button" key={candidate.backend_id} onClick={onOpenGeneration}>
-                View generation progress
-              </button>
-            );
-          })}
-        </div>
-      )}
-      <button type="button" className="text-button" onClick={onOpenGeneration}>
-        Open manual Generate view
-      </button>
-    </section>
+    <div className="generation-chat-actions" role="group" aria-label="Available generation actions">
+      {overview.candidates.map((candidate) => {
+        const jobId = jobs.get(candidate.backend_id);
+        return jobId === undefined ? (
+          <button
+            type="button"
+            key={candidate.backend_id}
+            disabled={disabled || busyBackend !== null}
+            onClick={() => onGenerate(candidate)}
+          >
+            {busyBackend === candidate.backend_id
+              ? "Queuing…"
+              : `Generate with ${backendDisplayName(candidate.backend_id)}`}
+          </button>
+        ) : (
+          <button type="button" key={candidate.backend_id} onClick={onOpenGeneration}>
+            View generation progress
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1346,7 +1330,7 @@ function ChatStudio({
                 <ThinkingPanel events={[]} active />
               ) : null}
               {generationOverview === null ? null : (
-                <GenerationChatCard
+                <GenerationChatActions
                   overview={generationOverview}
                   jobs={generationJobs}
                   busyBackend={generationBusyBackend}

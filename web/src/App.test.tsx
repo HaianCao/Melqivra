@@ -576,11 +576,14 @@ it("queues one exact generation candidate from current working revisions", async
   const user = userEvent.setup();
   render(<App />);
 
-  await user.click(
-    await screen.findByRole("button", {
-      name: "Generate with HeartMuLa Vocal",
-    }),
-  );
+  const generate = await screen.findByRole("button", {
+    name: "Generate with HeartMuLa Vocal",
+  });
+  expect(screen.getByRole("group", { name: "Available generation actions" })).not.toBeNull();
+  expect(screen.queryByText("Song plan complete")).toBeNull();
+  expect(screen.queryByText("Ready to create audio.")).toBeNull();
+  expect(screen.queryByText("Open manual Generate view")).toBeNull();
+  await user.click(generate);
   expect(await screen.findByRole("button", { name: "View generation progress" })).not.toBeNull();
   expect(fetchMock.mock.calls[5]?.[0]).toBe("/v1/projects/prj_one/chat/messages");
   expect(JSON.parse(String(fetchMock.mock.calls[5]?.[1]?.body)).content).toBe(
@@ -589,6 +592,73 @@ it("queues one exact generation candidate from current working revisions", async
   expect(new Headers(fetchMock.mock.calls[5]?.[1]?.headers).get("X-CSRF-Token")).toBe(
     "csrf-chat-generate",
   );
+});
+
+it("keeps unsupported generation state out of the conversation", async () => {
+  window.history.replaceState({}, "", "/?project=prj_one&view=chat");
+  const conversation = {
+    id: "cnv_one",
+    project_id: lantern.id,
+    active_turn_id: null,
+    cancel_requested: false,
+    last_event_sequence: 1,
+    created_at: 1,
+    updated_at: 1,
+  };
+  const selections = [
+    { document_type: "brief", working_revision_id: "rev_brief", accepted_revision_id: "rev_brief" },
+    {
+      document_type: "blueprint",
+      working_revision_id: "rev_blueprint",
+      accepted_revision_id: "rev_blueprint",
+    },
+    { document_type: "lyrics", working_revision_id: "rev_lyrics", accepted_revision_id: "rev_lyrics" },
+    {
+      document_type: "generation_plan",
+      working_revision_id: "rev_plan",
+      accepted_revision_id: "rev_plan",
+    },
+  ];
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      jsonResponse({
+        user_id: "usr_local",
+        subject: "usr_local",
+        authentication_method: "development_header",
+        csrf_token: "csrf-chat-unsupported",
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse({ items: [lantern], next_cursor: null }))
+    .mockResolvedValueOnce(jsonResponse({ project: lantern, selections }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        conversation,
+        items: [chatEvent(1, "text", { text: "The song plan is saved." })],
+        next_cursor: null,
+      }),
+    )
+    .mockResolvedValueOnce(
+      jsonResponse({
+        project_id: lantern.id,
+        contract_checksum: "c".repeat(64),
+        brief_revision_id: "rev_brief",
+        blueprint_revision_id: "rev_blueprint",
+        lyrics_revision_id: "rev_lyrics",
+        plan_revision_id: "rev_plan",
+        candidates: [],
+      }),
+    );
+  stubStudioFetch(fetchMock);
+  render(<App />);
+
+  expect(await screen.findByText("The song plan is saved.")).not.toBeNull();
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
+  expect(screen.queryByRole("group", { name: "Available generation actions" })).toBeNull();
+  expect(screen.queryByText("Song plan complete")).toBeNull();
+  expect(screen.queryByText("Ready to create audio.")).toBeNull();
+  expect(screen.queryByText("No verified backend supports this current song plan.")).toBeNull();
+  expect(screen.queryByText("Open manual Generate view")).toBeNull();
 });
 
 it("coalesces durable response deltas and replaces them with the final reply", async () => {

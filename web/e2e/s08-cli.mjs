@@ -656,6 +656,11 @@ async function main() {
         { cause: error },
       );
     }
+    assert.equal(await page.locator(".generation-chat-actions").count(), 1);
+    assert.equal(await page.locator(".generation-chat-card").count(), 0);
+    assert.equal(await page.getByText("Song plan complete", { exact: true }).count(), 0);
+    assert.equal(await page.getByText("Ready to create audio.", { exact: true }).count(), 0);
+    assert.equal(await page.getByText("Open manual Generate view", { exact: true }).count(), 0);
     await generateButton.click();
     try {
       await page.getByRole("button", { name: "View generation progress", exact: true }).waitFor();
@@ -1095,6 +1100,7 @@ async function main() {
       autonomous_working_revision_flow: "passed",
       configured_chat_document_promotion: "passed",
       revision_approval_cards_hidden: "passed",
+      compact_chat_generation_actions: "passed",
       chat_exact_confirmation_commands: "passed",
       chat_action_buttons_durable: "passed",
       collapsed_grouped_system_logs: "passed",
