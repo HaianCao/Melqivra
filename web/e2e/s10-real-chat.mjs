@@ -38,6 +38,7 @@ async function sendTurn(page, turn) {
   const finalMessages = page.locator(".chat-message.text");
   const beforeFinals = await finalMessages.count();
   const beforeCards = {
+    thinking: await page.locator("details.thinking-panel").count(),
     system_log: await page.locator("details.system-log").count(),
     revision_approval: await page.locator(".chat-action-card.approval").count(),
   };
@@ -66,9 +67,19 @@ async function sendTurn(page, turn) {
     `${turn.id} exposed an internal server identifier`,
   );
   const afterCards = {
+    thinking: await page.locator("details.thinking-panel").count(),
     system_log: await page.locator("details.system-log").count(),
     revision_approval: await page.locator(".chat-action-card.approval").count(),
   };
+  const newThinkingPanels = afterCards.thinking - beforeCards.thinking;
+  assert.equal(newThinkingPanels, 1, `${turn.id} did not render one Thinking disclosure`);
+  const thinkingPanel = page.locator("details.thinking-panel").nth(beforeCards.thinking);
+  assert.equal(await thinkingPanel.evaluate((element) => element.open), false);
+  assert.equal(
+    await thinkingPanel.locator("details.system-log").count(),
+    afterCards.system_log - beforeCards.system_log,
+    `${turn.id} left tool activity outside its Thinking disclosure`,
+  );
   const result = {
     id: turn.id,
     language: turn.language,
@@ -188,6 +199,11 @@ try {
     results.every((result) => result.cards.revision_approval === 0),
     true,
     "real planner conversation exposed revision approval cards",
+  );
+  assert.equal(
+    results.every((result) => result.cards.thinking === 1),
+    true,
+    "real planner conversation did not render one Thinking disclosure per turn",
   );
   assert.deepEqual(browserErrors, [], `browser errors: ${JSON.stringify(browserErrors)}`);
   const summary = {

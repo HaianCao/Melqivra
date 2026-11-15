@@ -13,7 +13,7 @@ from scripts.s08_browser_demo import DeterministicStudioExecutor
 
 
 class S08BrowserDemoTests(unittest.TestCase):
-    def test_chat_creates_working_revisions_without_accepting_them(self) -> None:
+    def test_chat_promotes_each_validated_working_revision(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             repository = SqliteProjectRepository(Path(temporary) / "service.db")
             owner = UserId("usr_local")
@@ -48,7 +48,10 @@ class S08BrowserDemoTests(unittest.TestCase):
                     all(item.working_revision_id is not None for item in selections.values())
                 )
                 self.assertTrue(
-                    all(item.accepted_revision_id is None for item in selections.values())
+                    all(
+                        item.accepted_revision_id == item.working_revision_id
+                        for item in selections.values()
+                    )
                 )
                 self.assertEqual(3, sum(event.kind.value == "diff" for event in events))
                 self.assertFalse(any(event.kind.value == "approval" for event in events))

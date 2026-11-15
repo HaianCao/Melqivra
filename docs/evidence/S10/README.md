@@ -501,3 +501,46 @@ Vietnamese-speaker or music-quality claim.
 
 Updated machine-readable evidence: `real-chat-results.json` and
 `browser-acceptance-results.json`.
+
+## Promoted chat documents and modern activity shell
+
+Accepted ADR-0012 closes the remaining gap between delegated chat composition
+and the Documents source of truth. Every configured-chat Brief, Blueprint,
+Lyrics, or Generation Plan edit is now promoted immediately after its validated
+immutable commit with an exact working-revision fence. The planner still cannot
+accept arbitrary revisions or authorize GPU work. A Vietnamese or English
+unqualified affirmative now resolves the exact current generation candidate;
+legacy document-decision events cannot divert `đồng ý` into an English
+multi-revision error. Multiple backend candidates still require an explicit
+choice, and generation still creates the checksum-bound approval before one
+durable fenced job is queued.
+
+The Conversation workspace now exposes safe activity rather than private model
+reasoning. Each user turn has one collapsed Thinking disclosure with a
+single-line animated status while active. Allowlisted tool names live inside it,
+and each tool's result/diff is a second nested disclosure. Chat sequence numbers
+are removed. System identifiers, request references, checksums, paths, and raw
+backend names are hidden from chat, Documents, Generate, takes, provenance, and
+recovery copy; the browser also sanitizes older durable assistant messages so
+legacy revision IDs disappear without rewriting stored history.
+
+The studio shell uses a dark violet/cyan/pink glass palette, a Segoe/system font
+stack, and themed scrollbars. Project creation time is available only through a
+hover/focus detail card; long titles remain one line with a faded tail. Only the
+project list scrolls, and real Chrome forces a long-list overflow check in
+Conversation, Documents, and Generate. The prompt remains one line initially,
+grows to three, then scrolls, with one inline Send/Stop symbol and Enter-to-send.
+
+The complete gate discovers 409 Python tests: 363 pass and 46 expected
+infrastructure tests skip. Ruff and strict mypy pass on 116 source files;
+critical scheduler/job-store coverage remains 87%; wheel/sdist and Python/npm
+dependency audits pass. Disposable PostgreSQL 17 passes all 46 migration and
+adapter contracts. A fresh `npm ci` plus the web gate passes 19
+component/accessibility tests, strict typecheck, and production build. Chrome
+157 passes at 1440 x 1000 and 390 x 844 with working-contract FakeRunner
+generation, one-line live Thinking activity, nested logs, identifier-free legacy
+replay, project scrolling in every workspace, 30 axe rules, zero violations,
+zero browser errors, and no horizontal overflow. No planner provider, GPU, or
+paid operation occurred for this checkpoint.
+
+Updated machine-readable evidence: `browser-acceptance-results.json`.

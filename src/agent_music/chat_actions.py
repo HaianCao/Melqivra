@@ -27,22 +27,12 @@ from agent_music.generation_service import (
 from agent_music.job_store import UserJobQuotaExceededError
 from agent_music.project_repository import ProjectRepository, RevisionConflictError
 
-_REVISION_CONFIRMATIONS = frozenset(
+_GENERATION_CONFIRMATIONS = frozenset(
     {
         "accept",
         "accept it",
         "approve",
         "approve it",
-        "chấp nhận",
-        "chấp nhận đi",
-        "đồng ý",
-        "đồng ý duyệt",
-        "duyệt",
-        "duyệt đi",
-    }
-)
-_GENERATION_CONFIRMATIONS = frozenset(
-    {
         "approve and generate",
         "create audio",
         "generate",
@@ -50,12 +40,28 @@ _GENERATION_CONFIRMATIONS = frozenset(
         "generate it",
         "generate music",
         "generate đi",
+        "go ahead",
+        "ok",
+        "okay",
+        "yes",
+        "yes please",
         "bắt đầu tạo nhạc",
+        "chấp nhận",
+        "chấp nhận đi",
+        "có",
+        "duyệt",
+        "duyệt đi",
         "duyệt và tạo nhạc",
+        "được",
+        "được rồi",
+        "đồng ý",
+        "đồng ý đi",
+        "đồng ý duyệt",
         "tạo audio",
         "tạo bài hát",
         "tạo nhạc",
         "tạo nhạc đi",
+        "ừ",
     }
 )
 _DOCUMENT_LABELS = {
@@ -122,12 +128,7 @@ class PendingChatActionResolver:
                 project_id=project_id,
                 user_turn_id=user_turn_id,
                 document_type=targeted_revision,
-            )
-        if command in _REVISION_CONFIRMATIONS:
-            return self._accept_pending_revision(
-                owner_id=owner_id,
-                project_id=project_id,
-                user_turn_id=user_turn_id,
+                vietnamese=_is_vietnamese_command(command),
             )
         targeted_backend = _targeted_generation_backend(command)
         if targeted_backend is not None:
@@ -136,12 +137,14 @@ class PendingChatActionResolver:
                 project_id=project_id,
                 user_turn_id=user_turn_id,
                 backend_id=targeted_backend,
+                vietnamese=_is_vietnamese_command(command),
             )
         if command in _GENERATION_CONFIRMATIONS:
             return self._approve_and_generate(
                 owner_id=owner_id,
                 project_id=project_id,
                 user_turn_id=user_turn_id,
+                vietnamese=_is_vietnamese_command(command),
             )
         return None
 
@@ -152,24 +155,40 @@ class PendingChatActionResolver:
         project_id: ProjectId,
         user_turn_id: str,
         document_type: DocumentType | None = None,
+        vietnamese: bool = False,
     ) -> tuple[AgentEvent, ...]:
         pending = self._pending_revisions(owner_id=owner_id, project_id=project_id)
         if document_type is not None:
             pending = tuple(item for item in pending if item.document_type is document_type)
         if not pending:
             target_label = (
-                f" for {_DOCUMENT_LABELS[document_type]}" if document_type is not None else ""
+                (
+                    f" cho {_DOCUMENT_LABELS[document_type]}"
+                    if vietnamese
+                    else f" for {_DOCUMENT_LABELS[document_type]}"
+                )
+                if document_type is not None
+                else ""
             )
             return _text_events(
-                f"There is no current revision{target_label} waiting for acceptance. Ask me to "
-                "prepare a revision first, or review the current documents."
+                f"Không có phiên bản hiện tại{target_label} đang chờ chọn. Hãy yêu cầu tôi "
+                "chuẩn bị nội dung trước hoặc xem lại trong Documents."
+                if vietnamese
+                else (
+                    f"There is no current revision{target_label} waiting for acceptance. "
+                    "Ask me to prepare a revision first, or review the current documents."
+                )
             )
         if len(pending) > 1:
             labels = ", ".join(_DOCUMENT_LABELS[item.document_type] for item in pending)
             return _text_events(
-                f"I found {len(pending)} revisions waiting for a decision: {labels}. "
-                "Choose the Accept button on the specific revision you want; a general "
-                "confirmation cannot choose among them."
+                f"Có {len(pending)} tài liệu đang chờ chọn: {labels}. Hãy mở đúng tài liệu "
+                "trong Documents; tôi sẽ không đoán thay bạn."
+                if vietnamese
+                else (
+                    f"I found {len(pending)} revisions waiting for a decision: {labels}. "
+                    "Open the exact document in Documents; I will not guess among them."
+                )
             )
         target = pending[0]
         try:
@@ -182,8 +201,13 @@ class PendingChatActionResolver:
             )
         except (KeyError, RevisionConflictError, ValueError):
             return _text_events(
-                "That revision changed before it could be accepted. I did not accept "
-                "anything; review the newest revision and confirm again."
+                "Tài liệu đã thay đổi trước khi được chọn. Tôi không thay đổi lựa chọn nào; "
+                "hãy xem phiên bản mới nhất rồi thử lại."
+                if vietnamese
+                else (
+                    "That revision changed before it could be accepted. I did not accept "
+                    "anything; review the newest revision and confirm again."
+                )
             )
         label = _DOCUMENT_LABELS[target.document_type]
         return (
@@ -200,8 +224,13 @@ class PendingChatActionResolver:
                 EventKind.TEXT,
                 {
                     "text": (
-                        f"{label} accepted. This only accepts that exact document revision; "
-                        "it does not start audio generation."
+                        f"Đã chọn {label}. Thao tác này chỉ chọn đúng phiên bản tài liệu; "
+                        "chưa bắt đầu tạo audio."
+                        if vietnamese
+                        else (
+                            f"{label} accepted. This only accepts that exact document "
+                            "revision; it does not start audio generation."
+                        )
                     ),
                     "finish_reason": "action_resolved",
                 },
@@ -255,6 +284,7 @@ class PendingChatActionResolver:
         project_id: ProjectId,
         user_turn_id: str,
         backend_id: str | None = None,
+        vietnamese: bool = False,
     ) -> tuple[AgentEvent, ...]:
         try:
             candidates = self._candidate_builder(
@@ -264,8 +294,13 @@ class PendingChatActionResolver:
             )
         except (CreativePlanningError, KeyError, ValueError):
             return _text_events(
-                "Audio generation is not ready yet. Ask me to complete the Brief, Blueprint, "
-                "Lyrics when needed, and Generation plan first."
+                "Chưa thể tạo audio. Hãy yêu cầu tôi hoàn thiện Brief, Blueprint, Lyrics "
+                "nếu cần và Generation Plan trước."
+                if vietnamese
+                else (
+                    "Audio generation is not ready yet. Ask me to complete the Brief, "
+                    "Blueprint, Lyrics when needed, and Generation Plan first."
+                )
             )
         if backend_id is not None:
             candidates = tuple(
@@ -276,18 +311,32 @@ class PendingChatActionResolver:
         if not candidates:
             if backend_id is not None:
                 return _text_events(
-                    "That exact generation backend is no longer available for the current "
-                    "song plan. I did not schedule GPU work."
+                    "Engine tạo nhạc đã chọn không còn phù hợp với kế hoạch hiện tại. "
+                    "Tôi chưa xếp hàng công việc GPU."
+                    if vietnamese
+                    else (
+                        "That exact generation backend is no longer available for the "
+                        "current song plan. I did not schedule GPU work."
+                    )
                 )
             return _text_events(
-                "No verified backend supports this language, duration, and vocal "
-                "mode. I did not schedule GPU work."
+                "Chưa có engine đã được xác minh hỗ trợ ngôn ngữ, thời lượng và chế độ "
+                "giọng hát này. Tôi chưa xếp hàng công việc GPU."
+                if vietnamese
+                else (
+                    "No verified backend supports this language, duration, and vocal "
+                    "mode. I did not schedule GPU work."
+                )
             )
         if len(candidates) > 1:
-            backends = ", ".join(candidate.backend.backend_id for candidate in candidates)
             return _text_events(
-                "More than one exact generation backend is available: "
-                f"{backends}. Choose the Generate button for the backend you want."
+                "Có nhiều engine phù hợp. Hãy chọn một nút Generate cụ thể để tôi không "
+                "đoán hoặc tự đổi engine."
+                if vietnamese
+                else (
+                    "More than one exact generation backend is available. Choose the "
+                    "Generate button for the engine you want."
+                )
             )
         candidate = candidates[0]
         service = GenerationSubmissionService(self._approvals, self._jobs)
@@ -323,8 +372,13 @@ class PendingChatActionResolver:
             ValueError,
         ):
             return _text_events(
-                "The exact generation request was not queued, and no backend fallback was used. "
-                "Review the current generation contract and try again."
+                "Yêu cầu tạo nhạc chưa được xếp hàng và hệ thống không tự đổi engine. "
+                "Hãy xem lại kế hoạch hiện tại rồi thử lại."
+                if vietnamese
+                else (
+                    "The exact generation request was not queued, and no backend fallback "
+                    "was used. Review the current song plan and try again."
+                )
             )
         return (
             _result_event(
@@ -342,9 +396,13 @@ class PendingChatActionResolver:
                 EventKind.TEXT,
                 {
                     "text": (
-                        "The exact generation contract is approved and queued with "
-                        f"{candidate.backend.backend_id}. Job {job.id} is {job.state.value}; "
-                        "you can follow its durable progress in Generate."
+                        "Đã duyệt đúng kế hoạch hiện tại và đưa yêu cầu tạo nhạc vào hàng "
+                        "đợi. Bạn có thể theo dõi tiến trình trong Generate."
+                        if vietnamese
+                        else (
+                            "The current song plan is approved and queued. You can follow "
+                            "its durable progress in Generate."
+                        )
                     ),
                     "finish_reason": "action_resolved",
                 },
@@ -368,6 +426,19 @@ def _targeted_revision(command: str) -> DocumentType | None:
 def _targeted_generation_backend(command: str) -> str | None:
     match = _TARGETED_GENERATION.fullmatch(command)
     return match.group("backend") if match is not None else None
+
+
+def _is_vietnamese_command(command: str) -> bool:
+    vietnamese_markers = (
+        "bắt đầu",
+        "chấp nhận",
+        "đồng ý",
+        "được",
+        "duyệt",
+        "tạo ",
+        "ừ",
+    )
+    return any(marker in command for marker in vietnamese_markers)
 
 
 def _revision_target(event: ChatEvent) -> _PendingRevision | None:

@@ -256,6 +256,38 @@ class ProjectToolServiceTests(unittest.TestCase):
             )
         self.assertIn("current working revision", raised.exception.planner_detail or "")
 
+    def test_configured_edit_promotes_exact_validated_revision(self) -> None:
+        registry = ToolRegistry()
+        ProjectToolService(self.repository, auto_promote_edits=True).register(
+            registry,
+            include_revision_accept=False,
+        )
+        result = registry.invoke(
+            ToolContext(self.owner, self.project_id, "agent", turn_id="turn_configured"),
+            ToolCall(
+                "configured_lyrics_edit",
+                "lyrics.edit",
+                {
+                    "expected_parent_id": str(self.first.id),
+                    "reason": "configured chat rewrite",
+                    "payload": self._lyrics_payload("promoted"),
+                },
+            ),
+        )
+
+        revision_id = RevisionId(str(result["revision_id"]))
+        selection = next(
+            item
+            for item in self.repository.get_index(
+                owner_id=self.owner,
+                project_id=self.project_id,
+            ).selections
+            if item.document_type is DocumentType.LYRICS
+        )
+        self.assertEqual(revision_id, selection.working_revision_id)
+        self.assertEqual(revision_id, selection.accepted_revision_id)
+        self.assertNotIn("revision.accept", repr(registry.schemas()))
+
 
 if __name__ == "__main__":
     unittest.main()

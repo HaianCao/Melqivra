@@ -96,7 +96,7 @@ class PendingChatActionTests(unittest.TestCase):
     def test_exact_english_and_vietnamese_confirmations_skip_planner(self) -> None:
         first = self._working_revision(DocumentType.BRIEF, "rev_brief_one")
         self._approval_event(DocumentType.BRIEF, first)
-        self._execute("accept", "msg_accept_en")
+        self._execute("accept brief", "msg_accept_en")
         self.assertEqual(first, self._accepted(DocumentType.BRIEF))
 
         second = self.projects.commit_revision(
@@ -111,9 +111,9 @@ class PendingChatActionTests(unittest.TestCase):
             created_at=2.0,
         ).id
         self._approval_event(DocumentType.BRIEF, second)
-        self._execute("Chấp nhận đi!", "msg_accept_vi")
+        self._execute("Chấp nhận brief!", "msg_accept_vi")
         self.assertEqual(second, self._accepted(DocumentType.BRIEF))
-        self._execute("accept", "msg_accept_repeated")
+        self._execute("accept brief", "msg_accept_repeated")
         self.assertEqual(second, self._accepted(DocumentType.BRIEF))
         self.assertEqual(0, self.executor.calls)
 
@@ -122,7 +122,7 @@ class PendingChatActionTests(unittest.TestCase):
         blueprint = self._working_revision(DocumentType.BLUEPRINT, "rev_blueprint_pending")
         self._approval_event(DocumentType.BRIEF, brief)
         self._approval_event(DocumentType.BLUEPRINT, blueprint)
-        self._execute("approve", "msg_ambiguous")
+        self._execute("đồng ý", "msg_ambiguous")
         self.assertIsNone(self._accepted(DocumentType.BRIEF))
         self.assertIsNone(self._accepted(DocumentType.BLUEPRINT))
 
@@ -144,7 +144,7 @@ class PendingChatActionTests(unittest.TestCase):
             revision_id=blueprint,
             expected_working_revision_id=blueprint,
         )
-        self._execute("accept", "msg_stale")
+        self._execute("đồng ý", "msg_stale")
         self.assertIsNone(self._accepted(DocumentType.BRIEF))
         self.assertEqual(0, self.executor.calls)
         texts = [
@@ -152,7 +152,7 @@ class PendingChatActionTests(unittest.TestCase):
             for event in self._events()
             if event.event_type is ChatEventKind.TEXT
         ]
-        self.assertTrue(any("no current revision" in text.lower() for text in texts))
+        self.assertTrue(any("chưa có engine" in text.lower() for text in texts))
 
     def test_targeted_revision_button_command_resolves_one_of_multiple(self) -> None:
         brief = self._working_revision(DocumentType.BRIEF, "rev_brief_targeted")
@@ -173,7 +173,7 @@ class PendingChatActionTests(unittest.TestCase):
     def test_explicit_generation_approval_queues_exact_durable_job(self) -> None:
         candidate = self._candidate("heartmula_3b", "a")
         self._execute(
-            "Duyệt và tạo nhạc",
+            "đồng ý",
             "msg_generate_vi",
             candidates=(candidate,),
         )
@@ -195,6 +195,43 @@ class PendingChatActionTests(unittest.TestCase):
         )
         results = [event for event in self._events() if event.event_type is ChatEventKind.RESULT]
         self.assertEqual("job_chat_action", results[-1].payload["job_id"])
+        text = next(
+            str(event.payload["text"])
+            for event in reversed(self._events())
+            if event.event_type is ChatEventKind.TEXT
+        )
+        self.assertIn("Đã duyệt", text)
+        self.assertNotIn("job_chat_action", text)
+
+    def test_vietnamese_confirmation_ignores_legacy_document_decisions(self) -> None:
+        for document_type, revision_id in (
+            (DocumentType.BRIEF, "rev_brief_legacy"),
+            (DocumentType.BLUEPRINT, "rev_blueprint_legacy"),
+            (DocumentType.LYRICS, "rev_lyrics_legacy"),
+            (DocumentType.GENERATION_PLAN, "rev_plan_legacy"),
+        ):
+            revision = self._working_revision(document_type, revision_id)
+            self._approval_event(document_type, revision)
+
+        self._execute(
+            "đồng ý",
+            "msg_generate_after_plan_vi",
+            candidates=(self._candidate("heartmula_3b", "c"),),
+        )
+
+        self.assertEqual(1, len(self.jobs.calls))
+        self.assertEqual("music.generate", self.jobs.calls[0]["kind"])
+        self.assertTrue(
+            all(self._accepted(document_type) is None for document_type in DocumentType)
+        )
+        text = next(
+            str(event.payload["text"])
+            for event in reversed(self._events())
+            if event.event_type is ChatEventKind.TEXT
+        )
+        self.assertIn("Đã duyệt đúng kế hoạch hiện tại", text)
+        self.assertNotIn("revisions waiting", text)
+        self.assertEqual(0, self.executor.calls)
 
     def test_generation_requires_one_exact_candidate(self) -> None:
         first = self._candidate("heartmula_3b", "a")
