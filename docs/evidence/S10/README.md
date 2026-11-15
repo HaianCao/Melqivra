@@ -574,3 +574,27 @@ Follow-up checkpoint `507b0c9` keeps the recovery capability-aware: it directs
 the user to Generate to inspect actually available backends instead of implying
 that an affirmative can always queue audio. The no-progress error path and all
 deadline/lease bounds remain unchanged.
+
+## Quiet chat generation actions
+
+Checkpoint `f4a1cef` removes the persistent full-size generation card from the
+Conversation timeline. A completed plan with zero verified backend candidates
+now adds no generation UI to chat; the agent's normal response remains the only
+visible guidance. When one or more candidates are actually available, chat shows
+only a compact accessible button group for the exact candidate or existing job.
+The redundant plan-complete heading, explanatory paragraph, unsupported-backend
+notice, and manual-Generate link are removed from the conversation surface.
+
+The consequential boundary is unchanged: clicking a compact candidate action
+still sends the exact deterministic chat command, creates the checksum-bound GPU
+approval, and enters the durable job queue. The full Generate workspace remains
+available through primary navigation for contract inspection and recovery.
+
+The complete gate discovers 411 Python tests (365 passed, 46 expected
+infrastructure skips) with 87% critical scheduler/job-store coverage, strict
+mypy on 116 source files, successful builds, and no known audited vulnerability.
+The fresh web gate passes 20 component/accessibility tests, production build,
+and npm audit. Chrome 157 passes desktop and 390px acceptance with compact chat
+generation actions, 30 axe rules, zero violations, zero browser errors, and no
+horizontal overflow. No planner, provider, GPU, audio-generation, or paid
+operation occurred.
