@@ -95,6 +95,8 @@ class AgentRuntimeFactoryTests(unittest.TestCase):
         self.assertEqual(EventKind.TEXT, events[-1].kind)
         self.assertIn("đã được kiểm tra, lưu an toàn", events[-1].data["text"])
         self.assertIn("Chưa có audio", events[-1].data["text"])
+        self.assertIn("kiểm tra những lựa chọn backend", events[-1].data["text"])
+        self.assertNotIn("đồng ý", events[-1].data["text"])
         self.assertNotIn("time limit exceeded", events[-1].data["text"])
 
     def test_deadline_without_authoritative_progress_remains_an_error(self) -> None:
