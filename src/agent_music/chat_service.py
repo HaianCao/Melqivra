@@ -58,6 +58,9 @@ _REFERENCE_LABELS = {
     "artifact": "the generated artifact",
     "take": "the generated take",
 }
+_VIETNAMESE_CHARACTERS = frozenset(
+    "ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ"
+)
 
 
 class ChatExecutor(Protocol):
@@ -302,6 +305,19 @@ class ChatService:
                 event_type=ChatEventKind.ERROR,
                 payload={"code": "planner_failed", "message": str(error)},
             )
+            recovery_text = _planner_failure_response(claim.turn.content)
+            self._publish_text_response(
+                owner_id=owner_id,
+                project_id=project_id,
+                user_turn_id=user_turn_id,
+                lease_token=lease_token,
+                text=recovery_text,
+                final_payload={
+                    "text": recovery_text,
+                    "finish_reason": "planner_failed",
+                },
+                is_cancelled=is_cancelled,
+            )
         except StaleChatLeaseError:
             return
         except Exception:
@@ -457,3 +473,16 @@ def _sanitize_assistant_text(text: str) -> str:
         without_labeled_identifiers,
     )
     return _CHECKSUM_REFERENCE.sub("the request checksum", without_identifiers)
+
+
+def _planner_failure_response(user_text: str) -> str:
+    vietnamese = any(character.casefold() in _VIETNAMESE_CHARACTERS for character in user_text)
+    if vietnamese:
+        return (
+            "Kết nối với trình lập kế hoạch vừa bị gián đoạn. Project không bị thay đổi; "
+            "hãy gửi lại yêu cầu này để tiếp tục."
+        )
+    return (
+        "The planning connection was interrupted. Your project was not changed; "
+        "send this request again to continue."
+    )

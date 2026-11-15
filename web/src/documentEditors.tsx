@@ -43,6 +43,20 @@ function objects(payload: JsonObject, key: string): JsonObject[] {
   );
 }
 
+function safeDocumentValue(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) return value.map((item) => safeDocumentValue(item));
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !/(?:^id$|_id$|_ids$|checksum)/i.test(key))
+      .map(([key, item]) => [key, safeDocumentValue(item)]),
+  );
+}
+
+export function safeDocumentPresentation(payload: JsonObject): JsonObject {
+  return safeDocumentValue(payload) as JsonObject;
+}
+
 function updateAt(items: JsonObject[], index: number, next: JsonObject): JsonObject[] {
   return items.map((item, itemIndex) => (itemIndex === index ? next : item));
 }
@@ -518,7 +532,7 @@ export function DocumentPayloadEditor({
   return (
     <div className="read-only-plan">
       <p>Generation plans are compiled contracts and remain read-only in this editor.</p>
-      <pre>{JSON.stringify(payload, null, 2)}</pre>
+      <pre>{JSON.stringify(safeDocumentPresentation(payload), null, 2)}</pre>
     </div>
   );
 }

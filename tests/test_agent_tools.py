@@ -256,6 +256,104 @@ class ProjectToolServiceTests(unittest.TestCase):
             )
         self.assertIn("current working revision", raised.exception.planner_detail or "")
 
+    def test_first_edit_replaces_an_id_already_used_by_another_document_type(self) -> None:
+        brief_payload = {
+            "id": "shared_document_id",
+            "concept": "City lights after midnight",
+            "audience": "general",
+            "language": "vi",
+            "genres": ["dance-pop"],
+            "moods": ["warm"],
+            "tempo_bpm": 126,
+            "duration_seconds": 30.0,
+            "vocal": "female lead",
+            "references": [],
+            "exclusions": [],
+            "user_lyrics": None,
+            "lyrics_rights": "generated_original",
+            "style_description": "bright synths and warm harmonies",
+        }
+        brief = self.registry.invoke(
+            ToolContext(self.owner, self.project_id, "agent"),
+            ToolCall(
+                "brief_with_custom_id",
+                "brief.edit",
+                {
+                    "expected_parent_id": None,
+                    "reason": "save brief",
+                    "payload": brief_payload,
+                },
+            ),
+        )
+        self.assertIsInstance(brief["revision_id"], str)
+
+        blueprint = self.registry.invoke(
+            ToolContext(self.owner, self.project_id, "agent"),
+            ToolCall(
+                "blueprint_reusing_brief_id",
+                "blueprint.edit",
+                {
+                    "expected_parent_id": None,
+                    "reason": "save blueprint",
+                    "payload": {
+                        "id": "shared_document_id",
+                        "sections": [
+                            {
+                                "id": "sec_intro",
+                                "name": "Intro",
+                                "duration_seconds": 3.0,
+                                "energy": 0.25,
+                                "narrative_role": "establish",
+                                "instrumentation": ["synth"],
+                                "delivery": "female lead",
+                                "transition": "flow",
+                                "is_climax": False,
+                            },
+                            {
+                                "id": "sec_verse_1",
+                                "name": "Verse",
+                                "duration_seconds": 9.0,
+                                "energy": 0.5,
+                                "narrative_role": "setup",
+                                "instrumentation": ["synth", "bass"],
+                                "delivery": "female lead",
+                                "transition": "lift",
+                                "is_climax": False,
+                            },
+                            {
+                                "id": "sec_chorus",
+                                "name": "Chorus",
+                                "duration_seconds": 12.0,
+                                "energy": 0.9,
+                                "narrative_role": "hook",
+                                "instrumentation": ["synth", "bass", "drums"],
+                                "delivery": "female lead with male backing harmonies",
+                                "transition": "release",
+                                "is_climax": True,
+                            },
+                            {
+                                "id": "sec_outro",
+                                "name": "Outro",
+                                "duration_seconds": 6.0,
+                                "energy": 0.4,
+                                "narrative_role": "resolve",
+                                "instrumentation": ["synth"],
+                                "delivery": "duet",
+                                "transition": "cut",
+                                "is_climax": False,
+                            },
+                        ],
+                    },
+                },
+            ),
+        )
+        revision = self.repository.get_revision(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            revision_id=RevisionId(str(blueprint["revision_id"])),
+        )
+        self.assertEqual("doc_blueprint", self.repository.revision_payload(revision)["id"])
+
     def test_configured_edit_promotes_exact_validated_revision(self) -> None:
         registry = ToolRegistry()
         ProjectToolService(self.repository, auto_promote_edits=True).register(

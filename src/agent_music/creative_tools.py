@@ -264,7 +264,11 @@ class CreativeToolService:
             )
         )
         blueprint = plan_blueprint(
-            DocumentId(_string(arguments, "document_id")),
+            _distinct_document_id(
+                arguments,
+                fallback=DocumentId("doc_blueprint"),
+                occupied=(brief.id,),
+            ),
             brief,
         )
         return {"blueprint": to_json_object(blueprint)}
@@ -303,7 +307,11 @@ class CreativeToolService:
             SectionId(value) for value in _strings(arguments, "locked_sections", required=False)
         )
         lyrics = create_lyrics(
-            DocumentId(_string(arguments, "document_id")),
+            _distinct_document_id(
+                arguments,
+                fallback=DocumentId("doc_lyrics"),
+                occupied=(brief.id, blueprint.id),
+            ),
             brief,
             blueprint,
             candidates,
@@ -554,6 +562,16 @@ def _string(payload: Mapping[str, JsonValue], name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise TypeError(f"{name} must be a non-empty string")
     return value
+
+
+def _distinct_document_id(
+    arguments: Mapping[str, JsonValue],
+    *,
+    fallback: DocumentId,
+    occupied: tuple[DocumentId, ...],
+) -> DocumentId:
+    requested = DocumentId(_string(arguments, "document_id"))
+    return fallback if requested in occupied else requested
 
 
 def _mapping_string(payload: Mapping[str, JsonValue], name: str) -> str:
