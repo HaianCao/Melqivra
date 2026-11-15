@@ -270,6 +270,35 @@ async function inspectChatLayout(page) {
   });
 }
 
+async function inspectProjectListScrolling(page) {
+  return page.evaluate(() => {
+    const projectNavigation = document.querySelector(".project-navigation");
+    const projectList = document.querySelector(".project-list");
+    if (!(projectNavigation instanceof HTMLElement)) {
+      throw new Error("Project navigation is unavailable");
+    }
+    if (!(projectList instanceof HTMLElement)) {
+      throw new Error("Project list is unavailable");
+    }
+    const fixtures = Array.from({ length: 36 }, (_, index) => {
+      const item = document.createElement("li");
+      item.className = "project-list-item layout-fixture";
+      item.textContent = `Layout project ${index + 1}`;
+      projectList.append(item);
+      return item;
+    });
+    const result = {
+      navigationOverflowY: getComputedStyle(projectNavigation).overflowY,
+      listOverflowY: getComputedStyle(projectList).overflowY,
+      clientHeight: projectList.clientHeight,
+      scrollHeight: projectList.scrollHeight,
+      scrollable: projectList.scrollHeight > projectList.clientHeight,
+    };
+    fixtures.forEach((fixture) => fixture.remove());
+    return result;
+  });
+}
+
 async function main() {
   const stage = requestedStage();
   const outputPath = requestedOutput();
@@ -394,6 +423,41 @@ async function main() {
       .getByRole("button", { name: `Project actions for ${projectTitle}`, exact: true })
       .waitFor();
 
+    const selectedProjectCard = page.locator(".project-card.selected");
+    const projectPresentation = await selectedProjectCard.evaluate((card) => {
+      const title = card.querySelector(".project-title");
+      if (!(title instanceof HTMLElement)) throw new Error("Project title is unavailable");
+      const style = getComputedStyle(title);
+      return {
+        whiteSpace: style.whiteSpace,
+        overflow: style.overflow,
+        maskImage: style.maskImage,
+      };
+    });
+    assert.equal(projectPresentation.whiteSpace, "nowrap");
+    assert.equal(projectPresentation.overflow, "hidden");
+    assert.notEqual(projectPresentation.maskImage, "none");
+    const projectTooltip = page.locator(".project-entry").filter({ has: selectedProjectCard })
+      .locator(".project-hover-card");
+    assert.equal(await projectTooltip.isVisible(), false);
+    await selectedProjectCard.hover();
+    await projectTooltip.waitFor({ state: "visible" });
+    assert.match((await projectTooltip.textContent()) ?? "", /Created/);
+
+    const theme = await page.evaluate(() => {
+      const rootStyle = getComputedStyle(document.documentElement);
+      return {
+        fontFamily: rootStyle.fontFamily,
+        accent: rootStyle.getPropertyValue("--accent").trim(),
+        scrollbarColor: rootStyle.scrollbarColor,
+        bodyBackground: getComputedStyle(document.body).backgroundImage,
+      };
+    });
+    assert.match(theme.fontFamily, /Segoe UI/);
+    assert.equal(theme.accent, "#9d6cff");
+    assert.notEqual(theme.scrollbarColor, "auto");
+    assert.match(theme.bodyBackground, /radial-gradient/);
+
     const composer = page.getByLabel("Message the studio agent");
     const composerLayout = () => composer.evaluate(async (element) => {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -441,6 +505,22 @@ async function main() {
     await composer.fill("Create a deterministic instrumental plan for CLI acceptance.");
     await composer.press("Enter");
     await page.getByRole("button", { name: "Stop response" }).waitFor();
+    const activeThinkingPanel = page.locator("details.thinking-panel.active").last();
+    await activeThinkingPanel.waitFor();
+    const activeThinkingTicker = await activeThinkingPanel
+      .locator(".thinking-ticker")
+      .evaluate((element) => {
+        const style = getComputedStyle(element);
+        const sweep = getComputedStyle(element, "::after");
+        return {
+          whiteSpace: style.whiteSpace,
+          overflow: style.overflow,
+          animationName: sweep.animationName,
+        };
+      });
+    assert.equal(activeThinkingTicker.whiteSpace, "nowrap");
+    assert.equal(activeThinkingTicker.overflow, "hidden");
+    assert.equal(activeThinkingTicker.animationName, "thinking-sweep");
     const streamingMessage = page.getByLabel("Melqivra streaming message");
     await streamingMessage.waitFor({ timeout: 30_000 });
     const agentMessage = page.locator(".chat-message.text").last();
@@ -463,6 +543,20 @@ async function main() {
         exact: false,
       })
       .waitFor();
+    const thinkingPanel = page.locator("details.thinking-panel").last();
+    await thinkingPanel.waitFor();
+    assert.equal(await thinkingPanel.evaluate((element) => element.open), false);
+    const thinkingTicker = await thinkingPanel.locator(".thinking-ticker").evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        whiteSpace: style.whiteSpace,
+        overflow: style.overflow,
+      };
+    });
+    assert.equal(thinkingTicker.whiteSpace, "nowrap");
+    assert.equal(thinkingTicker.overflow, "hidden");
+    await thinkingPanel.locator(":scope > summary").click();
+    assert.equal(await thinkingPanel.evaluate((element) => element.open), true);
     const plannerLog = page.locator("details.system-log").filter({
       hasText: "demo.plan_synthetic_instrumental",
     });
@@ -486,9 +580,15 @@ async function main() {
     assert.equal(await page.getByText("Authority boundary", { exact: true }).count(), 0);
     assert.equal(await page.getByText("Pending server object", { exact: true }).count(), 0);
     assert.equal(await page.locator(".chat-action-card.approval").count(), 0);
+    const messageMetadata = await page.locator(".chat-message-meta").allTextContents();
+    assert.equal(messageMetadata.some((value) => /#\d+/.test(value)), false);
     assert.doesNotMatch(
       (await agentMessage.textContent()) ?? "",
       /\b(?:rev|prj|approval|job|turn|call|cnv|artifact|take)[_-][a-z0-9_-]+\b/i,
+    );
+    assert.doesNotMatch(
+      (await page.locator("body").innerText()) ?? "",
+      /\b(?:rev|prj|req|approval|job|turn|call|cnv|artifact|take)[_-][a-z0-9_-]+\b/i,
     );
     const desktopChatLayout = await inspectChatLayout(page);
     assert.equal(desktopChatLayout.documentScrollWidth <= desktopChatLayout.viewportWidth + 1, true);
@@ -497,6 +597,10 @@ async function main() {
     assert.equal(desktopChatLayout.chatOverflowX, "hidden");
     assert.equal(desktopChatLayout.projectNavigationOverflowY, "hidden");
     assert.equal(desktopChatLayout.projectListOverflowY, "auto");
+    const chatProjectScroll = await inspectProjectListScrolling(page);
+    assert.equal(chatProjectScroll.navigationOverflowY, "hidden");
+    assert.equal(chatProjectScroll.listOverflowY, "auto");
+    assert.equal(chatProjectScroll.scrollable, true);
     await page.getByRole("button", { name: "Collapse project workspace", exact: true }).click();
     await page.getByRole("button", { name: "Collapse take library", exact: true }).click();
     const focusedChatLayout = await inspectChatLayout(page);
@@ -525,12 +629,23 @@ async function main() {
 
     const selectedProjectId = new URL(page.url()).searchParams.get("project");
     assert.notEqual(selectedProjectId, null);
+    const promotedProject = await (
+      await authorizedFetch(apiUrl, `/v1/projects/${selectedProjectId}`)
+    ).json();
+    assert.equal(promotedProject.selections.length, 3);
+    assert.equal(
+      promotedProject.selections.every(
+        (selection) => selection.working_revision_id === selection.accepted_revision_id,
+      ),
+      true,
+      `configured chat did not promote its validated documents: ${JSON.stringify(promotedProject.selections)}`,
+    );
     const generationOverview = await (
       await authorizedFetch(apiUrl, `/v1/projects/${selectedProjectId}/generation`)
     ).json();
     assert.equal(generationOverview.candidates.length, 1);
     const generateButton = page.getByRole("button", {
-      name: "Generate with fake_studio",
+      name: "Generate with Studio Preview",
       exact: true,
     });
     try {
@@ -551,7 +666,16 @@ async function main() {
     }
     await page.getByRole("button", { name: "View generation progress", exact: true }).click();
     await page.getByRole("heading", { name: "Immutable generation contract" }).waitFor();
-    await page.getByText("fake_studio", { exact: true }).waitFor();
+    await page.getByText("Studio Preview", { exact: true }).first().waitFor();
+    const openProjectsInGenerate = page.getByRole("button", {
+      name: "Open project workspace",
+      exact: true,
+    });
+    if ((await openProjectsInGenerate.count()) > 0) await openProjectsInGenerate.click();
+    const generateProjectScroll = await inspectProjectListScrolling(page);
+    assert.equal(generateProjectScroll.navigationOverflowY, "hidden");
+    assert.equal(generateProjectScroll.listOverflowY, "auto");
+    assert.equal(generateProjectScroll.scrollable, true);
     const jobDetail = page.locator(".job-detail");
     try {
       await jobDetail.getByText("succeeded", { exact: true }).waitFor({ timeout: 30_000 });
@@ -560,6 +684,24 @@ async function main() {
         cause: error,
       });
     }
+
+    await page.getByRole("button", { name: "Documents", exact: true }).click();
+    await page.locator(".document-workspace").waitFor();
+    const documentProjectScroll = await inspectProjectListScrolling(page);
+    assert.equal(documentProjectScroll.navigationOverflowY, "hidden");
+    assert.equal(documentProjectScroll.listOverflowY, "auto");
+    assert.equal(documentProjectScroll.scrollable, true);
+    assert.doesNotMatch(
+      (await page.locator(".document-workspace").innerText()) ?? "",
+      /\b(?:rev|prj|req|approval|job|turn|call|cnv|artifact|take)[_-][a-z0-9_-]+\b/i,
+    );
+    await page.getByRole("button", { name: "Generate", exact: true }).click();
+    await page.getByRole("heading", { name: "Immutable generation contract" }).waitFor();
+    await jobDetail.getByText("succeeded", { exact: true }).waitFor();
+    assert.doesNotMatch(
+      (await page.locator(".generation-workspace").innerText()) ?? "",
+      /\b(?:rev|prj|req|approval|job|turn|call|cnv|artifact|take)[_-][a-z0-9_-]+\b/i,
+    );
 
     await page.getByRole("button", { name: "Open take library", exact: true }).click();
     await page.getByRole("button", { name: "Refresh takes", exact: true }).click();
@@ -602,7 +744,7 @@ async function main() {
     const compareA = page.getByLabel("Compare A");
     const compareB = page.getByLabel("Compare B");
     assert.notEqual(await compareA.inputValue(), await compareB.inputValue());
-    assert.equal(await page.getByText("Full provenance manifest", { exact: true }).count(), 2);
+    assert.equal(await page.getByText("Provenance details", { exact: true }).count(), 2);
 
     let s09Evidence = null;
     if (stage === "s09") {
@@ -949,13 +1091,18 @@ async function main() {
       composer_max_length_guard: "passed",
       enter_to_send_shift_enter_newline: "passed",
       durable_agent_response_streaming: "passed",
+      collapsed_thinking_activity: "passed",
       autonomous_working_revision_flow: "passed",
+      configured_chat_document_promotion: "passed",
       revision_approval_cards_hidden: "passed",
       chat_exact_confirmation_commands: "passed",
       chat_action_buttons_durable: "passed",
       collapsed_grouped_system_logs: "passed",
       internal_identifiers_hidden: "passed",
       project_list_only_scroll: "passed",
+      project_list_scroll_all_workspaces: "passed",
+      project_title_fade_hover_details: "passed",
+      modern_studio_theme: "passed",
       markdown_rendering: "passed",
       chat_viewport_pinned: "passed",
       working_contract_generation: "passed",

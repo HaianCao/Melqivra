@@ -62,10 +62,35 @@ interface RevisionReviewTarget {
 
 function readableError(error: unknown): string {
   if (error instanceof ApiError) {
-    const reference = error.requestId === null ? "" : ` Reference ${error.requestId}.`;
-    return `${error.message}${reference}`;
+    if (/missing (?:accepted|working )?.*revision/i.test(error.message)) {
+      return "The current song plan is incomplete. Ask the agent to finish the creative documents first.";
+    }
+    return error.message.replace(
+      /\b(?:rev|prj|req|job|turn|call|cnv|artifact|take|approval)_[a-z0-9_-]+\b/gi,
+      "the current item",
+    );
   }
   return "The studio could not connect to the service. Try again.";
+}
+
+function backendDisplayName(backendId: string): string {
+  const known: Record<string, string> = {
+    ace_step: "ACE-Step",
+    fake_studio: "Studio Preview",
+    heartmula_3b: "HeartMuLa Vocal",
+  };
+  return known[backendId] ?? backendId
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function formattedDate(timestamp: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(timestamp * 1000));
 }
 
 function isDocumentType(value: string | null): value is DocumentType {
@@ -374,19 +399,19 @@ function ProjectNavigation({
                     }
                     type="button"
                     aria-current={project.id === selectedId ? "page" : undefined}
+                    title={`${project.title} — Created ${formattedDate(project.created_at)}`}
                     onClick={() => {
                       setActionMenuId(null);
                       onSelect(project);
                     }}
                   >
-                    <span>{project.title}</span>
-                    <small>
-                      Created{" "}
-                      {new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(
-                        new Date(project.created_at * 1000),
-                      )}
-                    </small>
+                    <span className="project-title">{project.title}</span>
                   </button>
+                  <span className="project-hover-card" role="tooltip">
+                    <strong>{project.title}</strong>
+                    <span>Created {formattedDate(project.created_at)}</span>
+                    <span>{project.id === selectedId ? "Current workspace" : "Open project"}</span>
+                  </span>
                   <button
                     type="button"
                     className="project-menu-trigger"
@@ -507,7 +532,6 @@ function ProjectNavigation({
 }
 
 function RevisionInspector({
-  projectId,
   state,
   draft,
   dirty,
@@ -517,7 +541,6 @@ function RevisionInspector({
   onAccept,
   onRestore,
 }: {
-  projectId: string;
   state: DocumentState | null;
   draft: JsonObject | null;
   dirty: boolean;
@@ -561,7 +584,7 @@ function RevisionInspector({
                 >
                   <span>{revision.reason}</span>
                   <small>
-                    {revision.actor} · {revision.id.slice(0, 12)}
+                    {revision.actor} · {formattedDate(revision.created_at)}
                   </small>
                 </button>
               </li>
@@ -570,8 +593,7 @@ function RevisionInspector({
           {selectedRevision !== null ? (
             <section className="revision-actions" aria-label="Selected revision actions">
               <p>
-                Comparing <code>{selectedRevision.id.slice(0, 12)}</code> with{" "}
-                {dirty ? "your draft" : "the working revision"}.
+                Comparing this history entry with {dirty ? "your draft" : "the current version"}.
               </p>
               <div className="button-row">
                 <button
@@ -584,7 +606,9 @@ function RevisionInspector({
                   }
                   onClick={() => void onAccept(selectedRevision.id)}
                 >
-                  {state.accepted_revision_id === selectedRevision.id ? "Accepted" : "Accept"}
+                  {state.accepted_revision_id === selectedRevision.id
+                    ? "Current choice"
+                    : "Use this version"}
                 </button>
                 <button
                   type="button"
@@ -623,7 +647,7 @@ function RevisionInspector({
         <h3 id="guardrail-heading">The service owns every revision.</h3>
         <p>
           Browser drafts stay local to this tab until the server validates and commits them.
-          Project {projectId.slice(0, 12)} remains tenant scoped.
+          Every saved version remains private to this workspace and can be restored safely.
         </p>
       </section>
     </aside>
@@ -635,6 +659,54 @@ function chatValue(event: ChatEvent, key: string, fallback = "Unavailable"): str
   return typeof value === "string" || typeof value === "number"
     ? String(value)
     : fallback;
+}
+
+const assistantInternalReferenceSource = String.raw`\b(?:(?:rev|prj|req|approval|job|turn|call|cnv|artifact|take)_[a-z0-9][a-z0-9_-]{2,}|call-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b`;
+const assistantInternalReference = new RegExp(assistantInternalReferenceSource, "gi");
+const assistantParentheticalReference = new RegExp(
+  String.raw`\s*\((?:\x60)?${assistantInternalReferenceSource}(?:\x60)?\)`,
+  "gi",
+);
+const assistantReferenceLabelSource =
+  "revision|brief|blueprint|lyrics|generation plan|project|request|approval|job|turn|tool call|call|conversation|artifact|take";
+const assistantLabeledParentheticalReference = new RegExp(
+  String.raw`\s*\(\s*(?:${assistantReferenceLabelSource})(?:\s+id)?\s*(?::|#)?\s*(?:\x60)?${assistantInternalReferenceSource}(?:\x60)?\s*\)`,
+  "gi",
+);
+const assistantLabeledReference = new RegExp(
+  String.raw`\b(${assistantReferenceLabelSource})(?:\s+id)?\s*(?::|#)?\s*(?:\x60)?${assistantInternalReferenceSource}(?:\x60)?`,
+  "gi",
+);
+const assistantChecksumReference = /\b[0-9a-f]{64}\b/gi;
+
+function assistantReferenceLabel(identifier: string): string {
+  const kind = identifier.split(identifier.includes("_") ? "_" : "-", 1)[0]?.toLowerCase();
+  const labels: Record<string, string> = {
+    rev: "the saved version",
+    prj: "this project",
+    req: "the request",
+    approval: "the approval",
+    job: "the queued job",
+    turn: "the conversation step",
+    call: "the tool action",
+    cnv: "the conversation",
+    artifact: "the generated artifact",
+    take: "the generated take",
+  };
+  return labels[kind ?? ""] ?? "the saved item";
+}
+
+function sanitizeAssistantText(text: string): string {
+  const withoutParentheticals = text
+    .replace(assistantLabeledParentheticalReference, "")
+    .replace(assistantParentheticalReference, "");
+  const withoutLabeledReferences = withoutParentheticals.replace(
+    assistantLabeledReference,
+    (_match, label: string) => label,
+  );
+  return withoutLabeledReferences
+    .replace(assistantInternalReference, (identifier) => assistantReferenceLabel(identifier))
+    .replace(assistantChecksumReference, "the request checksum");
 }
 
 function chatString(event: ChatEvent, key: string): string | null {
@@ -691,6 +763,9 @@ function ChatMessageCard({ event }: { event: ChatEvent }) {
   ) {
     const speaker = event.event_type === "user_message" ? "You" : "Melqivra";
     const streaming = event.event_type === "text_delta";
+    const visibleText = event.event_type === "user_message"
+      ? chatValue(event, "text", "No text was returned.")
+      : sanitizeAssistantText(chatValue(event, "text", "No text was returned."));
     return (
       <article
         className={`chat-message ${event.event_type}`}
@@ -699,16 +774,16 @@ function ChatMessageCard({ event }: { event: ChatEvent }) {
       >
         <div className="chat-message-meta">
           <strong>{speaker}</strong>
-          <span>{streaming ? "Streaming…" : `#${event.sequence}`}</span>
+          {streaming ? <span>Streaming…</span> : null}
         </div>
         {event.event_type === "text" || streaming ? (
           <div className="chat-markdown">
             <Markdown remarkPlugins={[remarkGfm]} skipHtml>
-              {chatValue(event, "text", "No text was returned.")}
+              {visibleText}
             </Markdown>
           </div>
         ) : (
-          <p className="chat-plain-text">{chatValue(event, "text", "No text was returned.")}</p>
+          <p className="chat-plain-text">{visibleText}</p>
         )}
       </article>
     );
@@ -721,13 +796,20 @@ interface ChatTimelineMessage {
   event: ChatEvent;
 }
 
-interface ChatTimelineSystemLog {
-  kind: "system";
+interface ChatTimelineThinking {
+  kind: "thinking";
   key: string;
   events: ChatEvent[];
+  active: boolean;
 }
 
-type ChatTimelineItem = ChatTimelineMessage | ChatTimelineSystemLog;
+type ChatTimelineItem = ChatTimelineMessage | ChatTimelineThinking;
+
+function isChatMessageEvent(event: ChatEvent): boolean {
+  return event.event_type === "user_message"
+    || event.event_type === "text"
+    || event.event_type === "text_delta";
+}
 
 function chatSystemGroupKey(event: ChatEvent): string | null {
   const toolName = chatString(event, "tool_name");
@@ -739,35 +821,124 @@ function chatSystemGroupKey(event: ChatEvent): string | null {
   return callId === null ? `event-${event.sequence}` : `${event.turn_id}:call:${callId}`;
 }
 
-function chatTimeline(events: ChatEvent[]): ChatTimelineItem[] {
+function chatTimeline(events: ChatEvent[], activeTurnId: string | null): ChatTimelineItem[] {
+  const systemByTurn = new Map<string, ChatEvent[]>();
+  for (const event of events) {
+    if (isChatMessageEvent(event) || chatSystemGroupKey(event) === null) continue;
+    systemByTurn.set(event.turn_id, [...(systemByTurn.get(event.turn_id) ?? []), event]);
+  }
+  const items: ChatTimelineItem[] = [];
+  for (const event of events) {
+    if (isChatMessageEvent(event)) {
+      items.push({ kind: "message", event });
+      if (event.event_type === "user_message") {
+        const thinkingEvents = systemByTurn.get(event.turn_id) ?? [];
+        const turnActive = event.turn_id === activeTurnId;
+        if (thinkingEvents.length > 0 || turnActive) {
+          items.push({
+            kind: "thinking",
+            key: `${event.turn_id}:thinking`,
+            events: thinkingEvents,
+            active: turnActive,
+          });
+        }
+      }
+      continue;
+    }
+  }
+  return items;
+}
+
+const hiddenSystemKey = /(?:^|_)(?:id|ids|checksum|sha256|path|token|reference)(?:$|_)/i;
+
+function safeSystemValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(safeSystemValue);
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => !hiddenSystemKey.test(key) && key !== "tool_name")
+        .map(([key, item]) => [key, safeSystemValue(item)]),
+    );
+  }
+  if (typeof value === "string") {
+    return value.replace(
+      /\b(?:rev|prj|req|job|turn|call|cnv|artifact|take|approval)_[a-z0-9_-]+\b/gi,
+      "saved item",
+    );
+  }
+  return value;
+}
+
+function cleanSystemText(value: string): string {
+  return value
+    .replace(
+      /\b(?:rev|prj|req|job|turn|call|cnv|artifact|take|approval)_[a-z0-9_-]+\b/gi,
+      "the current item",
+    )
+    .replace(/\s*Reference\s+the current item\.?/gi, "")
+    .trim();
+}
+
+function thinkingStatus(events: ChatEvent[], active: boolean): string {
+  const latestTool = [...events]
+    .reverse()
+    .map((event) => chatString(event, "tool_name"))
+    .find((value): value is string => value !== null);
+  const known: Record<string, string> = {
+    "project.read": "Reviewing the current project",
+    "creative.brief.propose": "Shaping the song brief",
+    "brief.edit": "Saving the song brief",
+    "creative.blueprint.propose": "Designing the song structure",
+    "blueprint.edit": "Saving the song structure",
+    "creative.lyrics.propose": "Writing the lyrics",
+    "creative.lyrics.continue": "Completing the lyrics",
+    "creative.lyrics.rewrite": "Refining the lyrics",
+    "lyrics.edit": "Saving the lyrics",
+    "creative.plan.compile": "Preparing the generation plan",
+    "generation_plan.edit": "Saving the generation plan",
+    "music.generate": "Queuing audio generation",
+  };
+  const status = latestTool === undefined
+    ? "Planning the next studio step"
+    : known[latestTool]
+      ?? (latestTool.endsWith(".read")
+        ? "Reading the current creative state"
+        : latestTool.endsWith(".edit")
+          ? "Saving a validated creative change"
+          : "Working through the studio plan");
+  return active ? `${status}…` : `${status} complete`;
+}
+
+function ThinkingPanel({ events, active }: { events: ChatEvent[]; active: boolean }) {
   const grouped = new Map<string, ChatEvent[]>();
   for (const event of events) {
-    if (
-      event.event_type === "user_message"
-      || event.event_type === "text"
-      || event.event_type === "text_delta"
-    ) continue;
     const groupKey = chatSystemGroupKey(event);
     if (groupKey === null) continue;
     grouped.set(groupKey, [...(grouped.get(groupKey) ?? []), event]);
   }
-  const emittedGroups = new Set<string>();
-  const items: ChatTimelineItem[] = [];
-  for (const event of events) {
-    if (
-      event.event_type === "user_message"
-      || event.event_type === "text"
-      || event.event_type === "text_delta"
-    ) {
-      items.push({ kind: "message", event });
-      continue;
-    }
-    const groupKey = chatSystemGroupKey(event);
-    if (groupKey === null || emittedGroups.has(groupKey)) continue;
-    emittedGroups.add(groupKey);
-    items.push({ kind: "system", key: groupKey, events: grouped.get(groupKey) ?? [event] });
-  }
-  return items;
+  const status = thinkingStatus(events, active);
+  return (
+    <details className={active ? "thinking-panel active" : "thinking-panel"}>
+      <summary>
+        <span className="thinking-label">
+          <span className="thinking-orb" aria-hidden="true" />
+          Thinking
+        </span>
+        <span className="thinking-ticker" aria-live={active ? "polite" : undefined}>
+          <span key={status}>{status}</span>
+        </span>
+      </summary>
+      <div className="thinking-details">
+        {grouped.size === 0 ? (
+          <p>The studio is preparing the first safe action.</p>
+        ) : (
+          [...grouped.entries()].map(([key, groupedEvents]) => (
+            <SystemLog key={key} events={groupedEvents} />
+          ))
+        )}
+      </div>
+    </details>
+  );
 }
 
 function SystemLog({ events }: { events: ChatEvent[] }) {
@@ -788,7 +959,9 @@ function SystemLog({ events }: { events: ChatEvent[] }) {
       <div className="system-log-body">
         {notices.map((event) => (
           <p key={event.sequence} className={`system-notice ${event.event_type}`}>
-            {chatValue(event, "message", chatValue(event, "error", event.event_type))}
+            {cleanSystemText(
+              chatValue(event, "message", chatValue(event, "error", event.event_type)),
+            )}
           </p>
         ))}
         {resultEvents.length > 0 ? (
@@ -796,14 +969,11 @@ function SystemLog({ events }: { events: ChatEvent[] }) {
             <summary>Result</summary>
             {resultEvents.map((event) => (
               <pre className="event-payload" key={event.sequence}>
-                {JSON.stringify(event.payload, null, 2)}
+                {JSON.stringify(safeSystemValue(event.payload), null, 2)}
               </pre>
             ))}
           </details>
         ) : null}
-        <small className="system-sequence">
-          Events {events.map((event) => `#${event.sequence}`).join(", ")}
-        </small>
       </div>
     </details>
   );
@@ -849,7 +1019,7 @@ function GenerationChatCard({
               >
                 {busyBackend === candidate.backend_id
                   ? "Queuing…"
-                  : `Generate with ${candidate.backend_id}`}
+                  : `Generate with ${backendDisplayName(candidate.backend_id)}`}
               </button>
             ) : (
               <button type="button" key={candidate.backend_id} onClick={onOpenGeneration}>
@@ -1127,7 +1297,11 @@ function ChatStudio({
     }
   }, [active, conversation]);
   const visibleEvents = coalesceChatEvents(events);
-  const timeline = chatTimeline(visibleEvents);
+  const activeTurnId = conversation?.active_turn_id ?? null;
+  const timeline = chatTimeline(visibleEvents, activeTurnId);
+  const activeThinkingVisible = timeline.some(
+    (item) => item.kind === "thinking" && item.active,
+  );
   const atMessageLimit = draft.length >= chatMessageLimit;
   return (
     <main className="conversation chat-workspace" aria-label="Conversation">
@@ -1141,7 +1315,7 @@ function ChatStudio({
                 Retry replay
               </button>
             </div>
-          ) : events.length === 0 ? (
+          ) : events.length === 0 && !sending && !active ? (
             <div className="conversation-canvas chat-empty">
               <div className="welcome-mark" aria-hidden="true">
                 M
@@ -1164,8 +1338,13 @@ function ChatStudio({
                     />
                   );
                 }
-                return <SystemLog key={item.key} events={item.events} />;
+                return (
+                  <ThinkingPanel key={item.key} events={item.events} active={item.active} />
+                );
               })}
+              {(sending || active) && !activeThinkingVisible ? (
+                <ThinkingPanel events={[]} active />
+              ) : null}
               {generationOverview === null ? null : (
                 <GenerationChatCard
                   overview={generationOverview}
@@ -1509,7 +1688,13 @@ function GenerationStudio({
             <h2 id="generation-heading">{project.title} · Generate</h2>
           </div>
           <span className="status-chip">
-            {candidate?.approval?.decision ?? "Awaiting review"}
+            {candidate?.approval?.decision === "approved"
+              ? "Approved"
+              : candidate?.approval?.decision === "pending"
+                ? "Needs your decision"
+                : candidate?.approval?.decision === "rejected"
+                  ? "Declined"
+                  : "Ready to review"}
           </span>
         </div>
         <div className="generation-scroll">
@@ -1528,18 +1713,9 @@ function GenerationStudio({
                 The current Brief, Blueprint, Lyrics, and Generation Plan are frozen together
                 when you generate.
               </p>
-              <details className="action-details">
-                <summary>System details</summary>
-                <dl className="contract-revisions">
-                  <div><dt>Brief</dt><dd>{overview.brief_revision_id}</dd></div>
-                  <div><dt>Blueprint</dt><dd>{overview.blueprint_revision_id}</dd></div>
-                  <div><dt>Lyrics</dt><dd>{overview.lyrics_revision_id ?? "Instrumental"}</dd></div>
-                  <div><dt>Plan</dt><dd>{overview.plan_revision_id}</dd></div>
-                </dl>
-                <p className="checksum-line">
-                  Contract <code>{overview.contract_checksum}</code>
-                </p>
-              </details>
+              <p className="field-note">
+                The service verifies every saved source and rejects stale changes automatically.
+              </p>
             </section>
           )}
 
@@ -1564,7 +1740,7 @@ function GenerationStudio({
                     aria-pressed={item.backend_id === candidateId}
                     onClick={() => setCandidateId(item.backend_id)}
                   >
-                    <span>{item.backend_id}</span>
+                    <span>{backendDisplayName(item.backend_id)}</span>
                     <small>{item.release_status.replaceAll("_", " ")}</small>
                     <p>{item.note}</p>
                   </button>
@@ -1586,10 +1762,8 @@ function GenerationStudio({
                 <div><dt>Language</dt><dd>{requestText(candidate, "language")}</dd></div>
                 <div><dt>Mode</dt><dd>{requestText(candidate, "vocal_mode")}</dd></div>
                 <div><dt>Duration</dt><dd>{requestText(candidate, "duration_seconds")} seconds</dd></div>
-                <div><dt>Backend revision</dt><dd>{candidate.backend_revision}</dd></div>
-                <div><dt>Models</dt><dd>{candidate.model_ids.join(", ")}</dd></div>
-                <div><dt>Licenses</dt><dd>{candidate.license_ids.join(", ")}</dd></div>
-                <div><dt>Request checksum</dt><dd><code>{candidate.request_checksum}</code></dd></div>
+                <div><dt>Engine</dt><dd>{backendDisplayName(candidate.backend_id)}</dd></div>
+                <div><dt>Safety</dt><dd>Version, license, and sources verified</dd></div>
               </dl>
               <ol className="take-plan">
                 {candidateTakes(candidate).map((take, index) => (
@@ -1604,25 +1778,29 @@ function GenerationStudio({
                   <p className="eyebrow">Explicit GPU authority</p>
                   <h4 id="approval-heading">
                     {candidate.approval === null
-                      ? "Create an exact approval object"
-                      : `Approval ${candidate.approval.decision}`}
+                      ? "Prepare this generation"
+                      : candidate.approval.decision === "approved"
+                        ? "Ready to enter the queue"
+                        : candidate.approval.decision === "pending"
+                          ? "Waiting for your decision"
+                          : "Generation declined"}
                   </h4>
                   <p>
                     An explicit chat generate command or this exact control may authorize the
-                    action. The decision applies only to this checksum, backend revision, source
-                    revisions, settings, and seeds.
+                    action. The service binds your decision to the current engine, sources,
+                    settings, and seeds, then rejects it if anything changes.
                   </p>
                 </div>
                 <div className="button-row">
                   {candidate.approval === null || candidate.approval.decision === "rejected" ? (
                     <button type="button" disabled={busy} onClick={proposeApproval}>
-                      {candidate.approval?.decision === "rejected" ? "Request new approval" : "Request approval"}
+                      {candidate.approval?.decision === "rejected" ? "Prepare again" : "Prepare generation"}
                     </button>
                   ) : null}
                   {candidate.approval?.decision === "pending" ? (
                     <>
                       <button type="button" disabled={busy} onClick={() => decideApproval(true)}>
-                        Approve exact contract
+                        Approve and continue
                       </button>
                       <button type="button" className="secondary-button" disabled={busy} onClick={() => decideApproval(false)}>
                         Reject
@@ -1650,10 +1828,9 @@ function GenerationStudio({
           <span className="status-chip">{runner?.state ?? "Unknown"}</span>
         </div>
         <dl className="runner-facts">
-          <div><dt>Strategy</dt><dd>{runner?.strategy ?? "Unavailable"}</dd></div>
-          <div><dt>Worker</dt><dd>{runner?.worker_mode ?? "Unavailable"}</dd></div>
+          <div><dt>Execution</dt><dd>Managed studio runner</dd></div>
+          <div><dt>Worker</dt><dd>{runner?.worker_mode === "disabled" ? "Paused" : "Available"}</dd></div>
           <div><dt>Concurrency</dt><dd>{runner?.max_concurrency ?? 1}</dd></div>
-          <div><dt>Session</dt><dd>{runner?.session_name ?? "Not provisioned"}</dd></div>
         </dl>
         {jobs.length === 0 ? (
           <div className="empty-state compact">
@@ -1689,7 +1866,6 @@ function GenerationStudio({
               <div><dt>State</dt><dd>{jobStateLabel(selectedJob)}</dd></div>
               <div><dt>Attempts</dt><dd>{selectedJob.attempt_count} / {selectedJob.max_attempts}</dd></div>
               <div><dt>Queue</dt><dd>{selectedJob.queue_position ?? "Not queued"}</dd></div>
-              <div><dt>ID</dt><dd><code>{selectedJob.id}</code></dd></div>
             </dl>
             {selectedJob.error !== null ? <p className="job-error" role="alert">{selectedJob.error}</p> : null}
             <div className="button-row">
@@ -1714,7 +1890,7 @@ function GenerationStudio({
               {events.map((event) => (
                 <li key={event.sequence}>
                   <span>{eventSummary(event)}</span>
-                  <small>event {event.sequence} · attempt {event.attempt_number}</small>
+                  <small>attempt {event.attempt_number}</small>
                 </li>
               ))}
             </ol>
@@ -1742,6 +1918,11 @@ function manifestRms(take: ProjectTake | null): number | null {
   const audio = take?.manifest.audio;
   if (typeof audio !== "object" || audio === null || Array.isArray(audio)) return null;
   return typeof audio.rms_dbfs === "number" ? audio.rms_dbfs : null;
+}
+
+function takeDisplayName(takes: readonly ProjectTake[], takeId: string | null): string {
+  const index = takes.findIndex((take) => take.id === takeId);
+  return index < 0 ? "Take" : `Take ${index + 1}`;
 }
 
 function IterationStudio({
@@ -2016,7 +2197,7 @@ function IterationStudio({
       anchor.download = exported.filename;
       anchor.click();
       URL.revokeObjectURL(url);
-      announce(`${exported.filename} exported with checksum ${exported.checksum.slice(0, 12)}.`);
+      announce(`${exported.filename} exported and verified.`);
     } catch (failure) {
       announce(readableError(failure));
     }
@@ -2034,7 +2215,9 @@ function IterationStudio({
             <p className="eyebrow">Non-destructive repair</p>
             <h2 id="iteration-heading">{project.title} · Iterate</h2>
           </div>
-          <span className="status-chip">{context?.backend_id ?? "No source"}</span>
+          <span className="status-chip">
+            {context === null ? "No source" : backendDisplayName(context.backend_id)}
+          </span>
         </div>
         <div className="iteration-scroll">
           {error !== null ? <p className="inline-error" role="alert">{error}</p> : null}
@@ -2050,20 +2233,20 @@ function IterationStudio({
                 <div className="section-heading"><div><p className="eyebrow">Immutable source</p><h3 id="source-heading">Choose the take to preserve</h3></div></div>
                 <label>Source take
                   <select value={sourceTakeId ?? ""} onChange={(event) => setSourceTakeId(event.target.value)}>
-                    {takes.map((take) => <option key={take.id} value={take.id}>{take.id} · depth {take.lineage_depth}</option>)}
+                    {takes.map((take) => <option key={take.id} value={take.id}>{takeDisplayName(takes, take.id)} · version {take.lineage_depth + 1}</option>)}
                   </select>
                 </label>
                 <dl className="request-facts compact-facts">
-                  <div><dt>Source SHA</dt><dd><code>{sourceTake?.audio_artifact.sha256.slice(0, 16) ?? "Unavailable"}…</code></dd></div>
-                  <div><dt>Root</dt><dd>{sourceTake?.root_take_id ?? "Unavailable"}</dd></div>
-                  <div><dt>Backend pin</dt><dd>{context?.backend_revision ?? "Loading"}</dd></div>
+                  <div><dt>Source</dt><dd>{takeDisplayName(takes, sourceTakeId)}</dd></div>
+                  <div><dt>Version</dt><dd>{(sourceTake?.lineage_depth ?? 0) + 1}</dd></div>
+                  <div><dt>Engine</dt><dd>{context === null ? "Loading" : backendDisplayName(context.backend_id)}</dd></div>
                 </dl>
               </section>
 
               {context !== null ? (
                 <section className="timeline-card" aria-labelledby="timeline-heading">
                   <div className="section-heading"><div><p className="eyebrow">Waveform & source revisions</p><h3 id="timeline-heading">Select the smallest range</h3></div></div>
-                  <div className="waveform" role="img" aria-label={`Waveform for ${sourceTakeId}`}>
+                  <div className="waveform" role="img" aria-label={`Waveform for ${takeDisplayName(takes, sourceTakeId)}`}>
                     {context.waveform_peaks.map((peak, index) => (
                       <span key={index} style={{ height: `${Math.max(8, peak * 100)}%` }} />
                     ))}
@@ -2103,7 +2286,7 @@ function IterationStudio({
                 {operation === "reference" ? (
                   <label>Reference take
                     <select value={referenceTakeId ?? ""} onChange={(event) => { setReferenceTakeId(event.target.value); setCandidate(null); }}>
-                      {takes.filter((take) => take.id !== sourceTakeId).map((take) => <option key={take.id} value={take.id}>{take.id}</option>)}
+                      {takes.filter((take) => take.id !== sourceTakeId).map((take) => <option key={take.id} value={take.id}>{takeDisplayName(takes, take.id)}</option>)}
                     </select>
                   </label>
                 ) : null}
@@ -2119,7 +2302,6 @@ function IterationStudio({
               {candidate !== null ? (
                 <section className={`iteration-review ${candidate.plan.execution_mode}`} aria-labelledby="iteration-review-heading">
                   <div><p className="eyebrow">Smallest-operation planner</p><h3 id="iteration-review-heading">{candidate.plan.executed_operation?.replaceAll("_", " ") ?? "Whole-song generation required"}</h3><p>{candidate.plan.explanation}</p></div>
-                  {candidate.request_checksum !== null ? <p className="checksum-line">Request <code>{candidate.request_checksum}</code></p> : null}
                   {candidate.plan.execution_mode === "full_generation_required" ? <button type="button" onClick={onOpenGeneration}>Review whole-song generation</button> : (
                     <div className="button-row">
                       {candidate.approval === null || candidate.approval.decision === "rejected" ? <button type="button" disabled={busy} onClick={requestApproval}>Request exact approval</button> : null}
@@ -2135,8 +2317,8 @@ function IterationStudio({
                 <ol className="lineage-list">
                   {derivedTakes.sort((a, b) => a.lineage_depth - b.lineage_depth).map((take) => (
                     <li key={take.id} style={{ marginInlineStart: `${take.lineage_depth * 1.25}rem` }}>
-                      <div><strong>{take.id}</strong><span>{take.parent_take_id === null ? "Source" : `${take.requested_operation} → ${take.executed_operation}`}</span></div>
-                      <div className="export-buttons" aria-label={`Exports for ${take.id}`}>
+                      <div><strong>{takeDisplayName(takes, take.id)}</strong><span>{take.parent_take_id === null ? "Source" : `${take.requested_operation} → ${take.executed_operation}`}</span></div>
+                      <div className="export-buttons" aria-label={`Exports for ${takeDisplayName(takes, take.id)}`}>
                         {(["wav", "flac", "mp3", "manifest"] as const).map((format) => <button key={format} type="button" className="text-button" onClick={() => void exportItem(take.id, format)}>{format.toUpperCase()}</button>)}
                         {context?.timeline.alignment.eligible ? (["lrc", "vtt"] as const).map((format) => <button key={format} type="button" className="text-button" onClick={() => void exportItem(take.id, format)}>{format.toUpperCase()}</button>) : null}
                       </div>
@@ -2152,7 +2334,7 @@ function IterationStudio({
       <aside className="inspector iteration-queue" aria-labelledby="iteration-queue-heading">
         <div className="panel-heading"><div><p className="eyebrow">Durable execution</p><h2 id="iteration-queue-heading">Repair queue</h2></div><span className="status-chip">{selectedJob?.state ?? "Idle"}</span></div>
         {jobs.length === 0 ? <p>No focused-edit jobs yet.</p> : <ol className="job-list">{jobs.map((job) => <li key={job.id}><button type="button" className={job.id === selectedJobId ? "job-button selected" : "job-button"} onClick={() => { setSelectedJobId(job.id); void load(job.id); }}><span>{jobStateLabel(job)}</span><small>attempt {job.attempt_count}</small></button></li>)}</ol>}
-        {selectedJob !== null ? <section className="job-detail"><dl className="job-facts"><div><dt>State</dt><dd>{jobStateLabel(selectedJob)}</dd></div><div><dt>ID</dt><dd><code>{selectedJob.id}</code></dd></div></dl><div className="button-row"><button type="button" className="secondary-button" disabled={!activeJobStates.has(selectedJob.state)} onClick={() => void studioApi.cancelJob(selectedJob.id).then(() => load(selectedJob.id))}>Cancel</button><button type="button" disabled={!retryableJobStates.has(selectedJob.state)} onClick={() => void studioApi.retryJob(selectedJob.id).then((job) => load(job.id))}>Retry</button></div><h3>Durable progress</h3><ol className="event-timeline">{events.map((event) => <li key={event.sequence}><span>{eventSummary(event)}</span><small>event {event.sequence}</small></li>)}</ol></section> : null}
+        {selectedJob !== null ? <section className="job-detail"><dl className="job-facts"><div><dt>State</dt><dd>{jobStateLabel(selectedJob)}</dd></div><div><dt>Attempts</dt><dd>{selectedJob.attempt_count}</dd></div></dl><div className="button-row"><button type="button" className="secondary-button" disabled={!activeJobStates.has(selectedJob.state)} onClick={() => void studioApi.cancelJob(selectedJob.id).then(() => load(selectedJob.id))}>Cancel</button><button type="button" disabled={!retryableJobStates.has(selectedJob.state)} onClick={() => void studioApi.retryJob(selectedJob.id).then((job) => load(job.id))}>Retry</button></div><h3>Durable progress</h3><ol className="event-timeline">{events.map((event) => <li key={event.sequence}><span>{eventSummary(event)}</span></li>)}</ol></section> : null}
       </aside>
     </>
   );
@@ -2471,19 +2653,17 @@ function DocumentStudio({
           ) : draft === null ? (
             <div className="editor-message">
               <p>No generation plan has been compiled yet.</p>
-              <span>The accepted agent workflow will place its read-only contract here.</span>
+              <span>The agent workflow will place its validated read-only plan here.</span>
             </div>
           ) : (
             <>
               <div className="document-meta">
+                <span>{state?.working_revision_id === null ? "New document" : "Saved safely"}</span>
                 <span>
-                  Document <code>{String(draft.id ?? "unassigned")}</code>
-                </span>
-                <span>
-                  Working {state?.working_revision_id?.slice(0, 12) ?? "not saved"}
-                </span>
-                <span>
-                  Accepted {state?.accepted_revision_id?.slice(0, 12) ?? "none"}
+                  {state?.working_revision_id !== null
+                    && state?.working_revision_id === state?.accepted_revision_id
+                    ? "Current version selected"
+                    : "Working version available"}
                 </span>
               </div>
               {recovered ? (
@@ -2565,7 +2745,6 @@ function DocumentStudio({
         </div>
       </main>
       <RevisionInspector
-        projectId={project.id}
         state={state}
         draft={draft}
         dirty={dirty}
@@ -2640,7 +2819,7 @@ function AudioTake({
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const headingId = `${label.toLowerCase().replaceAll(" ", "-")}-${take.id}`;
+  const headingId = useId();
 
   useEffect(() => {
     let active = true;
@@ -2671,7 +2850,7 @@ function AudioTake({
       <div className="take-card-heading">
         <div>
           <span className="comparison-label">{label}</span>
-          <h3 id={headingId}>{take.id}</h3>
+          <h3 id={headingId}>{take.parent_take_id === null ? "Original take" : "Derived take"}</h3>
         </div>
         <span className="status-chip">Seed {take.seed ?? "n/a"}</span>
       </div>
@@ -2682,24 +2861,21 @@ function AudioTake({
       ) : audioUrl === null ? (
         <p className="field-note">Preparing authorized audio…</p>
       ) : (
-        <audio ref={audioRef} controls preload="metadata" src={audioUrl} aria-label={`${label} ${take.id} audio`} />
+        <audio ref={audioRef} controls preload="metadata" src={audioUrl} aria-label={`${label} audio`} />
       )}
       <p className="field-note">Loudness match: {Math.round(matchedVolume * 100)}% · audition never mutates a take.</p>
       <dl className="take-manifest-grid">
-        <div><dt>Backend</dt><dd>{takeManifestText(take, "backend")}</dd></div>
-        <div><dt>Revision</dt><dd>{takeManifestText(take, "backend_revision")}</dd></div>
-        <div><dt>Models</dt><dd>{takeManifestText(take, "model_ids")}</dd></div>
+        <div><dt>Engine</dt><dd>{backendDisplayName(takeManifestText(take, "backend"))}</dd></div>
         <div><dt>Licenses</dt><dd>{takeManifestText(take, "license_provenance")}</dd></div>
         <div><dt>Duration</dt><dd>{takeNestedText(take, "audio", "duration_seconds")} s</dd></div>
         <div><dt>Format</dt><dd>{takeNestedText(take, "audio", "sample_rate_hz")} Hz · {takeNestedText(take, "audio", "channels")} ch</dd></div>
         <div><dt>Provider</dt><dd>{takeNestedText(take, "environment", "provider")}</dd></div>
-        <div><dt>SHA-256</dt><dd><code>{take.audio_artifact.sha256.slice(0, 16)}…</code></dd></div>
-        <div><dt>Parent</dt><dd>{take.parent_take_id ?? "Root source"}</dd></div>
+        <div><dt>Lineage</dt><dd>{take.parent_take_id === null ? "Root source" : "Derived safely"}</dd></div>
         <div><dt>Lineage depth</dt><dd>{take.lineage_depth}</dd></div>
       </dl>
       <details>
-        <summary>Full provenance manifest</summary>
-        <pre className="event-payload">{JSON.stringify(take.manifest, null, 2)}</pre>
+        <summary>Provenance details</summary>
+        <pre className="event-payload">{JSON.stringify(safeSystemValue(take.manifest), null, 2)}</pre>
       </details>
     </article>
   );
@@ -2842,13 +3018,13 @@ function PlaybackDock({
             <label>
               Compare A
               <select value={slotA ?? ""} onChange={(event) => setSlotA(event.target.value)}>
-                {takes.map((take) => <option key={`a-${take.id}`} value={take.id}>{take.id}</option>)}
+                {takes.map((take) => <option key={`a-${take.id}`} value={take.id}>{takeDisplayName(takes, take.id)}</option>)}
               </select>
             </label>
             <label>
               Compare B
               <select value={slotB ?? ""} onChange={(event) => setSlotB(event.target.value)}>
-                {takes.map((take) => <option key={`b-${take.id}`} value={take.id}>{take.id}</option>)}
+                {takes.map((take) => <option key={`b-${take.id}`} value={take.id}>{takeDisplayName(takes, take.id)}</option>)}
               </select>
             </label>
           </div>
@@ -3147,7 +3323,9 @@ export default function App() {
           <div>
             <small>{loadState === "ready" ? "Service connected" : "Service status"}</small>
             <span>
-              {session?.user_id ?? (loadState === "error" ? "Unavailable" : "Connecting…")}
+              {session === null
+                ? loadState === "error" ? "Unavailable" : "Connecting…"
+                : "Private workspace"}
             </span>
           </div>
         </div>

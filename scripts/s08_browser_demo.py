@@ -129,6 +129,13 @@ class DeterministicStudioExecutor:
             reason="deterministic S08 browser acceptance generation plan",
         )
         for revision in (brief_revision, blueprint_revision, plan_revision):
+            self._repository.accept_revision(
+                owner_id=context.user_id,
+                project_id=context.project_id,
+                document_type=revision.document_type,
+                revision_id=revision.id,
+                expected_working_revision_id=revision.id,
+            )
             yield AgentEvent(
                 EventKind.DIFF,
                 {

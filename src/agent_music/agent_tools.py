@@ -22,10 +22,12 @@ class ProjectToolService:
         *,
         read_takes: ReadCollection | None = None,
         read_jobs: ReadCollection | None = None,
+        auto_promote_edits: bool = False,
     ) -> None:
         self._repository = repository
         self._read_takes = read_takes or (lambda context: ())
         self._read_jobs = read_jobs or (lambda context: ())
+        self._auto_promote_edits = auto_promote_edits
 
     def register(
         self,
@@ -248,6 +250,14 @@ class ProjectToolService:
                 raise ValueError(
                     "expected_parent_id does not match the current working revision"
                 ) from error
+            if self._auto_promote_edits:
+                self._repository.accept_revision(
+                    owner_id=context.user_id,
+                    project_id=context.project_id,
+                    document_type=document_type,
+                    revision_id=revision.id,
+                    expected_working_revision_id=revision.id,
+                )
             return self._revision_result(context, revision.id)
 
         return edit

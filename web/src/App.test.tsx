@@ -179,7 +179,7 @@ it("loads an accessible structured project workspace", async () => {
   expect(
     await screen.findByRole("heading", { name: "Lantern song · Brief" }),
   ).not.toBeNull();
-  expect(screen.getByText("usr_local")).not.toBeNull();
+  expect(screen.getByText("Private workspace")).not.toBeNull();
   expect(screen.getByRole("main")).not.toBeNull();
   expect(screen.getByRole("heading", { name: "History & diff" })).not.toBeNull();
   expect((await screen.findByLabelText("Song concept") as HTMLTextAreaElement).value).toBe(
@@ -245,7 +245,12 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
     updated_at: 8,
   };
   const initialEvents = [
-    chatEvent(1, "user_message", { text: "Treat <script>alert(1)</script> as text." }),
+    {
+      ...chatEvent(1, "user_message", {
+        text: "Treat <script>alert(1)</script> as text.",
+      }),
+      turn_id: "turn_agent",
+    },
     chatEvent(2, "proposal", { tool_name: "lyrics.edit", tool_call_id: "call_one" }),
     chatEvent(3, "diff", {
       revision_id: "rev_candidate",
@@ -309,6 +314,8 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
               "| --- | --- |",
               "| Brief | Ready |",
               "",
+              "Saved revision ID: `rev_legacy123456` for project `prj_legacy123456`.",
+              "",
               "`revision_contract_abcdefghijklmnopqrstuvwxyz0123456789`",
               "",
               "<script>alert('unsafe')</script>",
@@ -322,6 +329,11 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   const user = userEvent.setup();
   const { container } = render(<App />);
 
+  const thinkingLabel = await screen.findByText("Thinking", { selector: "span" });
+  const thinkingPanel = thinkingLabel.closest("details");
+  expect(thinkingPanel).not.toBeNull();
+  expect((thinkingPanel as HTMLDetailsElement).open).toBe(false);
+  await user.click(thinkingLabel);
   const lyricsLogLabel = await screen.findByText("lyrics.edit", { selector: "code" });
   const lyricsLog = lyricsLogLabel.closest("details");
   expect(lyricsLog).not.toBeNull();
@@ -336,9 +348,12 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   );
   await user.click(lyricsLogLabel);
   expect(lyricsLog?.querySelector(":scope > .system-log-body > p")).toBeNull();
-  expect(screen.getByText("Result", { selector: "summary" })).not.toBeNull();
+  await user.click(screen.getByText("Result", { selector: "summary" }));
   expect(screen.getByText("Treat <script>alert(1)</script> as text.")).not.toBeNull();
   expect(screen.queryByText("Authority boundary")).toBeNull();
+  expect(screen.queryByText("rev_candidate")).toBeNull();
+  expect(screen.queryByText("call_one")).toBeNull();
+  expect(container.querySelector(".chat-message-meta")?.textContent).not.toContain("#");
   expect(container.querySelector("script")).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "Collapse project workspace" }));
@@ -397,6 +412,9 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   ).not.toBeNull();
   expect(screen.getByRole("columnheader", { name: "Document" })).not.toBeNull();
   expect(screen.getByRole("cell", { name: "Ready" })).not.toBeNull();
+  expect(screen.queryByText(/rev_legacy123456/)).toBeNull();
+  expect(screen.queryByText(/prj_legacy123456/)).toBeNull();
+  expect(screen.getByText(/Saved revision for project/)).not.toBeNull();
   expect(container.querySelector("script")).toBeNull();
   const sendCall = fetchMock.mock.calls[4];
   expect(sendCall?.[0]).toBe("/v1/projects/prj_one/chat/messages");
@@ -560,7 +578,7 @@ it("queues one exact generation candidate from current working revisions", async
 
   await user.click(
     await screen.findByRole("button", {
-      name: "Generate with heartmula_3b",
+      name: "Generate with HeartMuLa Vocal",
     }),
   );
   expect(await screen.findByRole("button", { name: "View generation progress" })).not.toBeNull();
@@ -833,13 +851,18 @@ it("approves an exact generation contract and recovers failed queue state", asyn
 
   expect(await screen.findByRole("heading", { name: "Immutable generation contract" })).not.toBeNull();
   expect(screen.getByText("seed 100")).not.toBeNull();
-  await user.click(screen.getByRole("button", { name: "Approve exact contract" }));
+  await user.click(screen.getByRole("button", { name: "Approve and continue" }));
   expect(await screen.findByRole("button", { name: "Submit generation" })).not.toBeNull();
   await user.click(screen.getByRole("button", { name: "Submit generation" }));
   expect(await screen.findByText("Remote generation failed safely")).not.toBeNull();
-  expect(screen.getByText("job · failed")).not.toBeNull();
+  expect(screen.getAllByText("failed").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("HeartMuLa Vocal").length).toBeGreaterThan(0);
+  expect(screen.queryByText("approval_exact")).toBeNull();
+  expect(screen.queryByText("job_failed")).toBeNull();
+  expect(screen.queryByText("a".repeat(64))).toBeNull();
   await user.click(screen.getByRole("button", { name: "Retry once" }));
   expect(await screen.findByText("Job cancelled")).not.toBeNull();
+  expect(screen.getAllByText("cancelled").length).toBeGreaterThan(0);
   expect(fetchMock.mock.calls[6]?.[0]).toContain("/decision");
   expect(new Headers(fetchMock.mock.calls[6]?.[1]?.headers).get("X-CSRF-Token")).toBe(
     "csrf-generate",
@@ -932,14 +955,16 @@ it("loads authorized audio, compares durable takes, and reconstructs after reloa
   const firstRender = render(<App />);
 
   expect(await screen.findByRole("heading", { name: "2 playable takes" })).not.toBeNull();
-  expect(await screen.findByLabelText("Take A take_01 audio")).not.toBeNull();
-  expect(await screen.findByLabelText("Take B take_02 audio")).not.toBeNull();
-  expect(screen.getAllByText("fake_studio")).toHaveLength(2);
+  expect(await screen.findByLabelText("Take A audio")).not.toBeNull();
+  expect(await screen.findByLabelText("Take B audio")).not.toBeNull();
+  expect(screen.getAllByText("Studio Preview")).toHaveLength(2);
   expect(screen.getAllByText("Apache-2.0")).toHaveLength(2);
   await user.selectOptions(screen.getByLabelText("Compare A"), "take_02");
-  expect(await screen.findByLabelText("Take A take_02 audio")).not.toBeNull();
-  await user.click(screen.getAllByText("Full provenance manifest")[0]);
+  expect(await screen.findByLabelText("Take A audio")).not.toBeNull();
+  await user.click(screen.getAllByText("Provenance details")[0]);
   expect(screen.getAllByText(/"synthetic": true/)).toHaveLength(2);
+  expect(screen.queryByText("take_01")).toBeNull();
+  expect(screen.queryByText("a".repeat(64))).toBeNull();
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes("art_take_01_audio"))).toBe(true);
   expect(
     (await axe(firstRender.container, { rules: { "color-contrast": { enabled: false } } })).violations,
@@ -953,7 +978,7 @@ it("loads authorized audio, compares durable takes, and reconstructs after reloa
     .mockResolvedValueOnce(new Response(new Uint8Array([5, 6, 7, 8]), { headers: { "Content-Type": "audio/wav" } }));
   render(<App />);
   expect(await screen.findByRole("heading", { name: "2 playable takes" })).not.toBeNull();
-  expect(await screen.findByLabelText("Take A take_01 audio")).not.toBeNull();
+  expect(await screen.findByLabelText("Take A audio")).not.toBeNull();
 });
 
 it("plans the smallest focused repair, approves it, and rebuilds lineage", async () => {
@@ -1293,8 +1318,8 @@ it("accepts and restores exact historical revisions through the inspector", asyn
   await screen.findByRole("heading", { name: "Lantern song · Brief" });
 
   await user.click(await screen.findByRole("button", { name: /first edit/ }));
-  await user.click(await screen.findByRole("button", { name: "Accept" }));
-  expect((await screen.findByRole("button", { name: "Accepted" }) as HTMLButtonElement).disabled).toBe(
+  await user.click(await screen.findByRole("button", { name: "Use this version" }));
+  expect((await screen.findByRole("button", { name: "Current choice" }) as HTMLButtonElement).disabled).toBe(
     true,
   );
   await user.click(screen.getByRole("button", { name: "Restore as new" }));
@@ -1482,6 +1507,7 @@ it("announces a safe recovery path when the service is unavailable", async () =>
   expect(
     await screen.findByRole("heading", { name: "The studio service is unavailable." }),
   ).not.toBeNull();
-  expect(screen.getAllByText(/Reference req_visible_reference/)).toHaveLength(2);
+  expect(screen.getAllByText("Authentication is required")).toHaveLength(2);
+  expect(screen.queryByText(/req_visible_reference/)).toBeNull();
   expect(screen.getByRole("button", { name: "Retry connection" })).not.toBeNull();
 });

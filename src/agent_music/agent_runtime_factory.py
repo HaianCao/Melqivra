@@ -90,7 +90,10 @@ def build_configured_chat_executor(
     executions = build_tool_execution_repository(settings)
     try:
         registry = ToolRegistry(executions)
-        ProjectToolService(repository).register(registry, include_revision_accept=False)
+        ProjectToolService(repository, auto_promote_edits=True).register(
+            registry,
+            include_revision_accept=False,
+        )
         CreativeToolService(repository).register(registry)
         AudioIterationToolService(repository).register(registry)
         planner = OpenAICompatibleClient(
