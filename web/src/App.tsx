@@ -53,6 +53,11 @@ interface StoredDraft {
   payload: JsonObject;
 }
 
+interface RevisionReviewTarget {
+  documentType: DocumentType;
+  revisionId: string;
+}
+
 function readableError(error: unknown): string {
   if (error instanceof ApiError) {
     const reference = error.requestId === null ? "" : ` Reference ${error.requestId}.`;
@@ -65,9 +70,21 @@ function isDocumentType(value: string | null): value is DocumentType {
   return documentTypes.some((item) => item === value);
 }
 
+function isRevisionId(value: string | null): value is string {
+  return value !== null && /^rev_[a-z0-9_-]{1,124}$/.test(value);
+}
+
 function selectedDocumentFromUrl(): DocumentType {
   const value = new URLSearchParams(window.location.search).get("document");
   return isDocumentType(value) ? value : "brief";
+}
+
+function selectedRevisionReviewFromUrl(): RevisionReviewTarget | null {
+  const parameters = new URLSearchParams(window.location.search);
+  const documentType = parameters.get("document");
+  const revisionId = parameters.get("revision");
+  if (!isDocumentType(documentType) || !isRevisionId(revisionId)) return null;
+  return { documentType, revisionId };
 }
 
 function selectedViewFromUrl(): WorkspaceMode {
@@ -85,17 +102,21 @@ function updateStudioUrl(
   projectId: string,
   documentType: DocumentType,
   view: WorkspaceMode = selectedViewFromUrl(),
+  revisionId?: string | null,
 ): void {
   const url = new URL(window.location.href);
   url.searchParams.set("project", projectId);
   url.searchParams.set("document", documentType);
   url.searchParams.set("view", view);
+  if (revisionId === null) url.searchParams.delete("revision");
+  else if (revisionId !== undefined) url.searchParams.set("revision", revisionId);
   window.history.replaceState({}, "", url);
 }
 
 function clearStudioProjectUrl(): void {
   const url = new URL(window.location.href);
   url.searchParams.delete("project");
+  url.searchParams.delete("revision");
   window.history.replaceState({}, "", url);
 }
 
@@ -614,6 +635,18 @@ function chatValue(event: ChatEvent, key: string, fallback = "Unavailable"): str
     : fallback;
 }
 
+function chatString(event: ChatEvent, key: string): string | null {
+  const value = event.payload[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function chatRevisionTarget(event: ChatEvent): RevisionReviewTarget | null {
+  const documentType = chatString(event, "document_type");
+  const revisionId = chatString(event, "revision_id");
+  if (!isDocumentType(documentType) || !isRevisionId(revisionId)) return null;
+  return { documentType, revisionId };
+}
+
 function chatStreamId(event: ChatEvent): string | null {
   const streamId = event.payload.stream_id;
   if (typeof streamId === "string") return streamId;
@@ -660,7 +693,7 @@ function ChatEventCard({
   onOpenDocuments,
 }: {
   event: ChatEvent;
-  onOpenDocuments: () => void;
+  onOpenDocuments: (target: RevisionReviewTarget | null) => void;
 }) {
   if (
     event.event_type === "user_message"
@@ -705,6 +738,9 @@ function ChatEventCard({
     recovery: "Response recovery",
   };
   const title = titles[event.event_type];
+  const revisionTarget = chatRevisionTarget(event);
+  const approvalId = chatString(event, "approval_id");
+  const approvalAction = chatString(event, "action") ?? chatString(event, "tool_name");
   return (
     <article className={`chat-card ${event.event_type}`} aria-labelledby={`event-${event.sequence}`}>
       <div className="chat-card-heading">
@@ -732,8 +768,12 @@ function ChatEventCard({
             A tool created or referenced revision <code>{chatValue(event, "revision_id")}</code>.
             Review the authoritative document history before accepting it.
           </p>
-          <button type="button" className="secondary-button" onClick={onOpenDocuments}>
-            Open revision editor
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => onOpenDocuments(revisionTarget)}
+          >
+            Review in Documents
           </button>
         </>
       ) : null}
@@ -741,18 +781,41 @@ function ChatEventCard({
         <>
           <p>{chatValue(event, "error", "A consequential action needs explicit review.")}</p>
           <dl className="card-details">
-            <div>
-              <dt>Approval</dt>
-              <dd>{chatValue(event, "approval_id", "Pending server object")}</dd>
-            </div>
+            {approvalId === null ? null : (
+              <div>
+                <dt>Approval</dt>
+                <dd>{approvalId}</dd>
+              </div>
+            )}
             <div>
               <dt>Action</dt>
-              <dd>{chatValue(event, "action", chatValue(event, "tool_name"))}</dd>
+              <dd>{approvalAction ?? "Unavailable"}</dd>
             </div>
+            {revisionTarget === null ? null : (
+              <>
+                <div>
+                  <dt>Document</dt>
+                  <dd>{documentNames[revisionTarget.documentType]}</dd>
+                </div>
+                <div>
+                  <dt>Revision</dt>
+                  <dd>{revisionTarget.revisionId}</dd>
+                </div>
+              </>
+            )}
           </dl>
           <p className="field-note">
-            Chat text cannot grant approval. Only the exact server approval contract can do that.
+            Chat text cannot accept a revision. Use the authoritative Accept control in Documents.
           </p>
+          {approvalAction === "revision.accept" ? (
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => onOpenDocuments(revisionTarget)}
+            >
+              {revisionTarget === null ? "Open Documents" : "Review and accept in Documents"}
+            </button>
+          ) : null}
         </>
       ) : null}
       {event.event_type === "result" ? (
@@ -803,7 +866,7 @@ function ChatStudio({
 }: {
   project: Project;
   announce: (message: string) => void;
-  onOpenDocuments: () => void;
+  onOpenDocuments: (target: RevisionReviewTarget | null) => void;
 }) {
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [conversation, setConversation] = useState<ChatConversation | null>(null);
@@ -1941,11 +2004,15 @@ function IterationStudio({
 function DocumentStudio({
   project,
   announce,
+  reviewTarget,
 }: {
   project: Project;
   announce: (message: string) => void;
+  reviewTarget: RevisionReviewTarget | null;
 }) {
-  const [documentType, setDocumentType] = useState<DocumentType>(selectedDocumentFromUrl);
+  const [documentType, setDocumentType] = useState<DocumentType>(
+    () => reviewTarget?.documentType ?? selectedDocumentFromUrl(),
+  );
   const [loadState, setLoadState] = useState<DocumentLoadState>("loading");
   const [state, setState] = useState<DocumentState | null>(null);
   const [draft, setDraft] = useState<JsonObject | null>(null);
@@ -1969,7 +2036,9 @@ function DocumentStudio({
     setSelectedRevision(null);
     setConflict(false);
     setReviewingConflict(false);
-    updateStudioUrl(project.id, documentType);
+    const requestedRevisionId =
+      reviewTarget?.documentType === documentType ? reviewTarget.revisionId : null;
+    updateStudioUrl(project.id, documentType, "documents", requestedRevisionId);
     studioApi
       .document(project.id, documentType)
       .then((nextState) => {
@@ -2002,6 +2071,40 @@ function DocumentStudio({
       loadSequence.current += 1;
     };
   }, [project.id, documentType, reloadNonce]);
+
+  useEffect(() => {
+    if (
+      loadState !== "ready"
+      || state === null
+      || reviewTarget?.documentType !== documentType
+    ) return;
+    const revisionId = reviewTarget.revisionId;
+    if (state.working?.id === revisionId) {
+      setSelectedRevision(state.working);
+      return;
+    }
+    if (state.accepted?.id === revisionId) {
+      setSelectedRevision(state.accepted);
+      return;
+    }
+    if (!state.history.some((revision) => revision.id === revisionId)) {
+      announce("The requested revision is no longer available in this document.");
+      return;
+    }
+    const sequence = loadSequence.current;
+    setBusy(true);
+    studioApi
+      .revision(project.id, documentType, revisionId)
+      .then((revision) => {
+        if (loadSequence.current === sequence) setSelectedRevision(revision);
+      })
+      .catch((error: unknown) => {
+        if (loadSequence.current === sequence) announce(readableError(error));
+      })
+      .finally(() => {
+        if (loadSequence.current === sequence) setBusy(false);
+      });
+  }, [announce, documentType, loadState, project.id, reviewTarget, state]);
 
   useEffect(() => {
     if (loadState !== "ready") return;
@@ -2601,6 +2704,9 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selected, setSelected] = useState<Project | null>(null);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(selectedViewFromUrl);
+  const [revisionReviewTarget, setRevisionReviewTarget] = useState<RevisionReviewTarget | null>(
+    selectedRevisionReviewFromUrl,
+  );
   const [projectWorkspaceOpen, setProjectWorkspaceOpen] = useState(true);
   const [takeLibraryOpen, setTakeLibraryOpen] = useState(true);
   const [narrowViewport, setNarrowViewport] = useState(false);
@@ -2629,8 +2735,19 @@ export default function App() {
     try {
       const detail = await studioApi.project(project.id);
       if (selectionSequence.current !== sequence) return;
+      const requestedProjectId = new URLSearchParams(window.location.search).get("project");
+      const preservedReviewTarget =
+        requestedProjectId === detail.project.id && workspaceMode === "documents"
+          ? revisionReviewTarget
+          : null;
       setSelected(detail.project);
-      updateStudioUrl(detail.project.id, selectedDocumentFromUrl(), workspaceMode);
+      setRevisionReviewTarget(preservedReviewTarget);
+      updateStudioUrl(
+        detail.project.id,
+        preservedReviewTarget?.documentType ?? selectedDocumentFromUrl(),
+        workspaceMode,
+        preservedReviewTarget?.revisionId ?? null,
+      );
       setAnnouncement(`${detail.project.title} selected.`);
     } catch (error) {
       if (selectionSequence.current !== sequence) return;
@@ -2684,7 +2801,8 @@ export default function App() {
       const detail = await studioApi.importProject(archive);
       setProjects((current) => [...current, detail.project]);
       setSelected(detail.project);
-      updateStudioUrl(detail.project.id, "brief", workspaceMode);
+      setRevisionReviewTarget(null);
+      updateStudioUrl(detail.project.id, "brief", workspaceMode, null);
       setAnnouncement(`${detail.project.title} imported atomically.`);
     } catch (error) {
       setAnnouncement(readableError(error));
@@ -2714,6 +2832,7 @@ export default function App() {
       if (selected?.id === project.id) {
         selectionSequence.current += 1;
         setSelected(null);
+        setRevisionReviewTarget(null);
         const fallback = remaining[0] ?? null;
         if (fallback === null) {
           clearStudioProjectUrl();
@@ -2730,8 +2849,9 @@ export default function App() {
 
   function changeWorkspaceMode(mode: WorkspaceMode) {
     setWorkspaceMode(mode);
+    setRevisionReviewTarget(null);
     if (selected !== null) {
-      updateStudioUrl(selected.id, selectedDocumentFromUrl(), mode);
+      updateStudioUrl(selected.id, selectedDocumentFromUrl(), mode, null);
     }
     setAnnouncement(
       mode === "chat"
@@ -2743,6 +2863,24 @@ export default function App() {
             : mode === "iterate"
               ? "Non-destructive iteration opened."
               : "Evaluation evidence opened.",
+    );
+  }
+
+  function openDocuments(target: RevisionReviewTarget | null) {
+    setWorkspaceMode("documents");
+    setRevisionReviewTarget(target);
+    if (selected !== null) {
+      updateStudioUrl(
+        selected.id,
+        target?.documentType ?? selectedDocumentFromUrl(),
+        "documents",
+        target?.revisionId ?? null,
+      );
+    }
+    setAnnouncement(
+      target === null
+        ? "Project documents opened."
+        : `${documentNames[target.documentType]} revision opened for review.`,
     );
   }
 
@@ -2879,16 +3017,21 @@ export default function App() {
               key={`chat-${selected.id}`}
               project={selected}
               announce={setAnnouncement}
-              onOpenDocuments={() => changeWorkspaceMode("documents")}
+              onOpenDocuments={openDocuments}
             />
           ) : workspaceMode === "documents" ? (
-            <DocumentStudio key={selected.id} project={selected} announce={setAnnouncement} />
+            <DocumentStudio
+              key={selected.id}
+              project={selected}
+              announce={setAnnouncement}
+              reviewTarget={revisionReviewTarget}
+            />
           ) : workspaceMode === "generation" ? (
             <GenerationStudio
               key={`generation-${selected.id}`}
               project={selected}
               announce={setAnnouncement}
-              onOpenDocuments={() => changeWorkspaceMode("documents")}
+              onOpenDocuments={() => openDocuments(null)}
             />
           ) : workspaceMode === "iterate" ? (
             <IterationStudio

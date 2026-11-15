@@ -458,6 +458,7 @@ async function main() {
     assert.equal(await agentMessage.locator(".chat-markdown strong").count(), 2);
     assert.equal(await agentMessage.locator("li").count(), 3);
     assert.equal(await page.getByText("Authority boundary", { exact: true }).count(), 0);
+    assert.equal(await page.getByText("Pending server object", { exact: true }).count(), 0);
     const desktopChatLayout = await inspectChatLayout(page);
     assert.equal(desktopChatLayout.documentScrollWidth <= desktopChatLayout.viewportWidth + 1, true);
     assert.equal(desktopChatLayout.chatScrollWidth <= desktopChatLayout.chatClientWidth + 1, true);
@@ -485,10 +486,17 @@ async function main() {
     assert.equal(narrowChatLayout.chatOverflowX, "hidden");
     await page.setViewportSize({ width: 1440, height: 1000 });
 
-    const documents = page.getByRole("button", { name: "Documents", exact: true });
-    await documents.focus();
+    const reviewRevision = page.getByRole("button", {
+      name: "Review and accept in Documents",
+      exact: true,
+    });
+    await reviewRevision.focus();
     await page.keyboard.press("Enter");
     await page.getByRole("heading", { name: `${projectTitle} · Brief`, exact: true }).waitFor();
+    const approvalRoute = new URL(page.url());
+    assert.equal(approvalRoute.searchParams.get("view"), "documents");
+    assert.equal(approvalRoute.searchParams.get("document"), "brief");
+    assert.match(approvalRoute.searchParams.get("revision") ?? "", /^rev_/);
     await acceptCurrentRevision(page);
 
     await page.getByRole("button", { name: "Blueprint", exact: true }).click();
@@ -904,6 +912,7 @@ async function main() {
       composer_autogrow_one_to_three_lines: "passed",
       enter_to_send_shift_enter_newline: "passed",
       durable_agent_response_streaming: "passed",
+      chat_revision_approval_route: "passed",
       markdown_rendering: "passed",
       chat_viewport_pinned: "passed",
       exact_approval_and_generation: "passed",
