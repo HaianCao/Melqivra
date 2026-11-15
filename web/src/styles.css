@@ -945,6 +945,154 @@ select {
   border-left-color: var(--mint);
 }
 
+.system-log,
+.chat-action-card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 46rem;
+  min-width: 0;
+  justify-self: start;
+  border: 1px solid var(--line);
+  border-radius: 0.95rem;
+  background: rgb(25 24 22 / 94%);
+  box-shadow: 0 0.8rem 2.4rem rgb(0 0 0 / 14%);
+}
+
+.system-log {
+  color: var(--muted);
+  background: rgb(18 18 17 / 88%);
+}
+
+.system-log > summary,
+.system-result > summary,
+.action-details > summary {
+  cursor: pointer;
+}
+
+.system-log > summary {
+  min-width: 0;
+  padding: 0.72rem 0.9rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: 0.78rem;
+  font-weight: 750;
+}
+
+.system-log > summary small {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.system-log-body {
+  padding: 0 0.9rem 0.9rem;
+  display: grid;
+  gap: 0.7rem;
+}
+
+.system-log-body p,
+.system-sequence {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.system-result {
+  padding: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+}
+
+.system-result > summary,
+.action-details > summary {
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 750;
+}
+
+.system-result .event-payload {
+  margin-top: 0.7rem;
+}
+
+.system-notice.error {
+  color: #ffc0ba;
+}
+
+.system-notice.warning {
+  color: #ead99c;
+}
+
+.chat-action-card {
+  padding: 1rem;
+  display: grid;
+  gap: 0.9rem;
+  border-left: 0.28rem solid var(--accent);
+}
+
+.chat-action-card.generation-chat-card {
+  border-left-color: var(--mint);
+}
+
+.chat-action-copy h3 {
+  margin: 0.18rem 0 0.45rem;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.1rem;
+}
+
+.chat-action-copy p,
+.generation-chat-card > p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.chat-action-copy code {
+  color: var(--ink);
+}
+
+.action-details {
+  padding-top: 0.1rem;
+}
+
+.action-details .card-details {
+  margin: 0.75rem 0 0;
+}
+
+.generation-chat-actions {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.chat-action-card .button-row {
+  flex-wrap: wrap;
+}
+
+.generation-chat-actions button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.text-button {
+  width: fit-content;
+  min-height: auto;
+  padding: 0;
+  border: 0;
+  color: #a9cff6;
+  background: transparent;
+  box-shadow: none;
+  font-size: 0.78rem;
+}
+
+.text-button:hover:not(:disabled) {
+  transform: none;
+  color: #d1e6fb;
+  background: transparent;
+}
+
 .chat-card-heading {
   margin-bottom: 0.8rem;
   align-items: flex-start;
@@ -1034,11 +1182,49 @@ select {
 .chat-composer textarea {
   min-width: 0;
   max-width: 100%;
-  padding: 0.8rem;
+  padding: 0.8rem 3.45rem 0.8rem 0.8rem;
   overflow-y: hidden;
   line-height: 1.45;
   overscroll-behavior: contain;
   resize: none;
+}
+
+.chat-composer-shell {
+  position: relative;
+  min-width: 0;
+}
+
+.composer-action {
+  position: absolute;
+  right: 0.45rem;
+  bottom: 0.42rem;
+  width: 2.35rem;
+  min-width: 2.35rem;
+  height: 2.35rem;
+  min-height: 2.35rem;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.composer-action svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  fill: currentcolor;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.composer-action.send svg {
+  fill: none;
+}
+
+.composer-action.stop {
+  color: #fff3ef;
+  background: var(--danger);
 }
 
 .composer-footer {
@@ -1048,6 +1234,10 @@ select {
 .composer-footer > span {
   color: var(--faint);
   font-size: 0.7rem;
+}
+
+.composer-footer > .composer-limit {
+  color: #ffc0ba;
 }
 
 .generation-workspace {
@@ -2500,7 +2690,10 @@ code {
     display: block;
   }
 
-  .chat-mode .workspace {
+  .chat-mode .workspace,
+  .chat-mode .workspace.projects-collapsed,
+  .chat-mode .workspace.takes-collapsed,
+  .chat-mode .workspace.projects-collapsed.takes-collapsed {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) auto;

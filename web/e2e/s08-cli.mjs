@@ -264,13 +264,6 @@ async function inspectChatLayout(page) {
   });
 }
 
-async function acceptCurrentRevision(page) {
-  const accept = page.getByRole("button", { name: "Accept", exact: true });
-  await accept.waitFor();
-  await accept.click();
-  await page.getByRole("button", { name: "Accepted", exact: true }).waitFor();
-}
-
 async function main() {
   const stage = requestedStage();
   const outputPath = requestedOutput();
@@ -428,7 +421,12 @@ async function main() {
     const resetComposer = await composerLayout();
     assert(Math.abs(resetComposer.height - oneLineComposer.height) <= 1);
     assert.equal(resetComposer.overflowY, "hidden");
+    await composer.fill("x".repeat(8000));
+    await page.getByText("Maximum 8,000 characters reached", { exact: false }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Send message" }).isDisabled(), true);
+    await composer.fill("Create a deterministic instrumental plan for CLI acceptance.");
     await composer.press("Enter");
+    await page.getByRole("button", { name: "Stop response" }).waitFor();
     const streamingMessage = page.getByLabel("Melqivra streaming message");
     await streamingMessage.waitFor({ timeout: 30_000 });
     const agentMessage = page.locator(".chat-message.text").last();
@@ -451,11 +449,21 @@ async function main() {
         exact: false,
       })
       .waitFor();
-    assert.equal(await page.getByRole("heading", { name: "Revision-backed diff" }).count(), 3);
-    await page
+    const plannerLog = page.locator("details.system-log").filter({
+      hasText: "demo.plan_synthetic_instrumental",
+    });
+    assert.equal(await plannerLog.count(), 1);
+    assert.equal(await plannerLog.evaluate((element) => element.open), false);
+    assert.equal(await plannerLog.getByText("Result", { exact: true }).count(), 1);
+    assert.equal(await plannerLog.locator("details.system-result").evaluate((element) => element.open), false);
+    const warningLog = page.locator("details.system-log").filter({
+      hasText: "This local acceptance flow uses deterministic CPU tones",
+    });
+    await warningLog.locator("summary").click();
+    await warningLog
       .getByText("This local acceptance flow uses deterministic CPU tones", { exact: false })
       .waitFor();
-    assert.equal(await agentMessage.locator(".chat-markdown strong").count(), 2);
+    assert.equal(await agentMessage.locator(".chat-markdown strong").count(), 3);
     assert.equal(await agentMessage.locator("li").count(), 3);
     assert.equal(await page.getByText("Authority boundary", { exact: true }).count(), 0);
     assert.equal(await page.getByText("Pending server object", { exact: true }).count(), 0);
@@ -477,7 +485,11 @@ async function main() {
     await page.setViewportSize({ width: 390, height: 844 });
     const narrowChatLayout = await inspectChatLayout(page);
     assert.equal(narrowChatLayout.documentScrollWidth <= narrowChatLayout.viewportWidth + 1, true);
-    assert.equal(narrowChatLayout.chatScrollWidth <= narrowChatLayout.chatClientWidth + 1, true);
+    assert.equal(
+      narrowChatLayout.chatScrollWidth <= narrowChatLayout.chatClientWidth + 1,
+      true,
+      `narrow chat horizontal overflow: ${JSON.stringify(narrowChatLayout)}`,
+    );
     assert.equal(
       narrowChatLayout.bodyScrollHeight <= narrowChatLayout.viewportHeight + 1,
       true,
@@ -487,9 +499,9 @@ async function main() {
     await page.setViewportSize({ width: 1440, height: 1000 });
 
     const reviewRevision = page.getByRole("button", {
-      name: "Review and accept in Documents",
+      name: "Review in Documents",
       exact: true,
-    });
+    }).first();
     await reviewRevision.focus();
     await page.keyboard.press("Enter");
     await page.getByRole("heading", { name: `${projectTitle} · Brief`, exact: true }).waitFor();
@@ -497,26 +509,28 @@ async function main() {
     assert.equal(approvalRoute.searchParams.get("view"), "documents");
     assert.equal(approvalRoute.searchParams.get("document"), "brief");
     assert.match(approvalRoute.searchParams.get("revision") ?? "", /^rev_/);
-    await acceptCurrentRevision(page);
-
-    await page.getByRole("button", { name: "Blueprint", exact: true }).click();
-    await page.getByRole("heading", { name: `${projectTitle} · Blueprint`, exact: true }).waitFor();
-    await acceptCurrentRevision(page);
-
-    await page.getByRole("button", { name: "Generation plan", exact: true }).click();
+    await page.getByRole("button", { name: "Conversation", exact: true }).click();
+    for (const label of ["Brief", "Blueprint", "Generation plan"]) {
+      const card = page.locator(".chat-action-card.approval").filter({
+        has: page.getByRole("heading", { name: `${label} is ready.`, exact: true }),
+      });
+      await card.getByRole("button", { name: `Accept ${label}`, exact: true }).click();
+      await card.getByRole("button", { name: "Accepted", exact: true }).waitFor();
+    }
+    assert.equal(await page.getByRole("button", { name: "Accepted", exact: true }).count(), 3);
     await page
-      .getByRole("heading", { name: `${projectTitle} · Generation plan`, exact: true })
-      .waitFor();
-    await acceptCurrentRevision(page);
-
-    await page.getByRole("button", { name: "Generate", exact: true }).click();
+      .getByRole("button", { name: "Approve and generate with fake_studio", exact: true })
+      .click();
+    try {
+      await page.getByRole("button", { name: "View generation progress", exact: true }).waitFor();
+    } catch (error) {
+      throw new Error(`Chat generation action failed: ${await page.locator(".chat-events").textContent()}`, {
+        cause: error,
+      });
+    }
+    await page.getByRole("button", { name: "View generation progress", exact: true }).click();
     await page.getByRole("heading", { name: "Immutable generation contract" }).waitFor();
     await page.getByText("fake_studio", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Request approval", exact: true }).click();
-    await page.getByRole("button", { name: "Approve exact contract", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Approve exact contract", exact: true }).click();
-    await page.getByRole("button", { name: "Submit generation", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Submit generation", exact: true }).click();
     const jobDetail = page.locator(".job-detail");
     try {
       await jobDetail.getByText("succeeded", { exact: true }).waitFor({ timeout: 30_000 });
@@ -910,9 +924,14 @@ async function main() {
       collapsible_project_workspace: "passed",
       right_side_take_library: "passed",
       composer_autogrow_one_to_three_lines: "passed",
+      composer_inline_send_stop: "passed",
+      composer_max_length_guard: "passed",
       enter_to_send_shift_enter_newline: "passed",
       durable_agent_response_streaming: "passed",
       chat_revision_approval_route: "passed",
+      chat_exact_confirmation_commands: "passed",
+      chat_action_buttons_durable: "passed",
+      collapsed_grouped_system_logs: "passed",
       markdown_rendering: "passed",
       chat_viewport_pinned: "passed",
       exact_approval_and_generation: "passed",
@@ -933,7 +952,7 @@ async function main() {
   } finally {
     if (browser !== undefined) await browser.close();
     await Promise.all([stopProcess(vite), stopProcess(api)]);
-    await rm(stateRoot, { recursive: true, force: true });
+    await rm(stateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 

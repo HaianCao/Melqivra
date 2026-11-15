@@ -82,8 +82,9 @@ class ProjectToolService:
             ToolDefinition(
                 "revision.accept",
                 (
-                    "Accept a reviewed working revision. Chat cannot grant this approval; the "
-                    "user must use the exact revision's Accept control in the Documents view."
+                    "Propose acceptance of one reviewed working revision. The server may resolve "
+                    "an exact user chat confirmation or the revision's Accept button; the planner "
+                    "cannot grant approval itself."
                 ),
                 _object_schema(
                     {

@@ -42,6 +42,19 @@ class ChatExecutor(Protocol):
     ) -> Iterator[AgentEvent]: ...
 
 
+class ChatActionResolver(Protocol):
+    """Deterministic exact-action resolver checked before planner execution."""
+
+    def resolve(
+        self,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+        user_turn_id: str,
+        content: str,
+    ) -> tuple[AgentEvent, ...] | None: ...
+
+
 class UnavailableChatExecutor:
     """Safe service behavior when no planner has been configured."""
 
@@ -82,6 +95,7 @@ class ChatService:
         repository: ChatRepository,
         executor: ChatExecutor | None = None,
         *,
+        action_resolver: ChatActionResolver | None = None,
         lease_seconds: float = 300.0,
         stream_chunk_words: int = 1,
         stream_max_chunks: int = 60,
@@ -96,6 +110,7 @@ class ChatService:
             raise ValueError("Chat response stream interval cannot be negative")
         self._repository = repository
         self._executor = executor or UnavailableChatExecutor()
+        self._action_resolver = action_resolver
         self._lease_seconds = lease_seconds
         self._stream_chunk_words = stream_chunk_words
         self._stream_max_chunks = stream_max_chunks
@@ -173,11 +188,28 @@ class ChatService:
             )
 
         try:
-            for event in self._executor.run_stream(
-                context,
-                messages,
-                is_cancelled=is_cancelled,
-            ):
+            if is_cancelled():
+                raise AgentCancelledError("Agent execution cancelled")
+            resolved_events = (
+                self._action_resolver.resolve(
+                    owner_id=owner_id,
+                    project_id=project_id,
+                    user_turn_id=user_turn_id,
+                    content=claim.turn.content,
+                )
+                if self._action_resolver is not None
+                else None
+            )
+            event_stream: Iterator[AgentEvent]
+            if resolved_events is None:
+                event_stream = self._executor.run_stream(
+                    context,
+                    messages,
+                    is_cancelled=is_cancelled,
+                )
+            else:
+                event_stream = iter(resolved_events)
+            for event in event_stream:
                 event_type = ChatEventKind(event.kind.value)
                 if event.kind is EventKind.TEXT:
                     text = event.data.get("text")

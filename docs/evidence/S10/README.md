@@ -398,3 +398,50 @@ overflow. No planner, GPU, provider-control-plane, or paid operation ran for
 this repair.
 
 Updated machine-readable evidence: `browser-acceptance-results.json`.
+
+## Chat-first confirmations and compact conversation controls
+
+Accepted ADR-0010 is now implemented end to end. Every successful Brief,
+Blueprint, Lyrics, or Generation Plan edit produces a server-derived decision
+card even when the planner omits `revision.accept`. The model never receives a
+general approval capability. Exact English/Vietnamese confirmations are resolved
+deterministically before planner execution; an unqualified confirmation works
+only when one current revision is pending, while targeted buttons submit exact
+document commands through the same durable chat service. Stale, repeated,
+missing, cross-tenant, and multiple-pending states do not guess or mutate.
+
+Generation remains a separate explicit decision. The chat button submits the
+exact backend command through the same resolver as typed chat, then creates and
+approves the checksum-bound GPU approval before entering the durable fenced job
+queue. The chat and manual Generate surfaces now use the same backend policy set,
+so a backend cannot appear in one surface and disappear in the other. Button and
+typed-command outcomes are durable user/result/text events and replay after a
+refresh; the deterministic Chrome flow uses FakeRunner only.
+
+The composer now contains one small symbolic action: Send changes to Stop while
+a response is active. It starts at one line, grows to three, then scrolls. Enter
+sends, Shift+Enter inserts a line, IME composition remains protected, and the
+8,000-character warning appears only at the limit while submission is disabled.
+Tool proposals and their matching result/diff share one collapsed System log;
+the result payload is a second nested disclosure. Approval cards explain the
+creative decision first and keep identifiers under optional system details.
+
+The earlier authorized ten-turn Vietnamese/English planner exercise remains the
+primary pipeline evidence. A post-fix real Vietnamese Brief turn added 31 visible
+streaming states, one revision decision card, one rendered Markdown table, zero
+browser errors, and zero GPU/audio jobs. Generated response and lyric text remain
+excluded from evidence; only hashes and structural counts are stored.
+
+The complete gate discovers 405 Python tests: 359 pass and 46 expected
+infrastructure tests skip. Ruff and strict mypy pass on 116 source files;
+critical scheduler/job-store coverage remains 87%; wheel/sdist and dependency
+audits pass. PostgreSQL 17 passes all 46 migration and adapter contracts. The
+fresh web gate passes 19 component/accessibility tests, strict typecheck,
+production build, and the high-severity audit. Chrome 157 passes the full S10
+flow at 1440 x 1000 and 390 x 844 with durable exact chat actions, visible
+streaming, collapsed grouped logs, the composer limits, 29 axe rules, zero
+violations, zero browser errors, and no horizontal overflow. This checkpoint
+makes no native-speaker or music-quality claim.
+
+Updated machine-readable evidence: `real-chat-results.json` and
+`browser-acceptance-results.json`.

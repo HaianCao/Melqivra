@@ -51,13 +51,15 @@ class S08BrowserDemoTests(unittest.TestCase):
                     all(item.accepted_revision_id is None for item in selections.values())
                 )
                 self.assertEqual(3, sum(event.kind.value == "diff" for event in events))
-                approval = next(event for event in events if event.kind.value == "approval")
+                approvals = tuple(event for event in events if event.kind.value == "approval")
+                self.assertEqual(3, len(approvals))
+                approval = approvals[0]
                 self.assertEqual("brief", approval.data["document_type"])
                 self.assertEqual(
                     str(selections[DocumentType.BRIEF].working_revision_id),
                     approval.data["revision_id"],
                 )
-                self.assertIn("chat cannot accept", events[-1].data["text"].lower())
+                self.assertIn("plain `accept`", events[-1].data["text"].lower())
 
                 replay = tuple(
                     executor.run_stream(

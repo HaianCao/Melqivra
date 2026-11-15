@@ -36,11 +36,8 @@ async function sendTurn(page, turn) {
   const finalMessages = page.locator(".chat-message.text");
   const beforeFinals = await finalMessages.count();
   const beforeCards = {
-    proposal: await page.locator(".chat-card.proposal").count(),
-    diff: await page.locator(".chat-card.diff").count(),
-    warning: await page.locator(".chat-card.warning").count(),
-    error: await page.locator(".chat-card.error").count(),
-    recovery: await page.locator(".chat-card.recovery").count(),
+    system_log: await page.locator("details.system-log").count(),
+    revision_approval: await page.locator(".chat-action-card.approval").count(),
   };
   const streamedStates = new Set();
   const startedAt = Date.now();
@@ -62,11 +59,8 @@ async function sendTurn(page, turn) {
   const text = (await finalMessage.locator(".chat-markdown").textContent()) ?? "";
   await page.getByText("Replay current", { exact: true }).waitFor({ timeout: 10_000 });
   const afterCards = {
-    proposal: await page.locator(".chat-card.proposal").count(),
-    diff: await page.locator(".chat-card.diff").count(),
-    warning: await page.locator(".chat-card.warning").count(),
-    error: await page.locator(".chat-card.error").count(),
-    recovery: await page.locator(".chat-card.recovery").count(),
+    system_log: await page.locator("details.system-log").count(),
+    revision_approval: await page.locator(".chat-action-card.approval").count(),
   };
   const result = {
     id: turn.id,
@@ -88,6 +82,14 @@ async function sendTurn(page, turn) {
 
 const webUrl = process.env.REAL_CHAT_WEB_URL ?? "http://127.0.0.1:4182";
 const outputPath = process.argv.find((argument) => argument.startsWith("--output="))?.slice(9);
+const maxTurnsArgument = process.argv
+  .find((argument) => argument.startsWith("--max-turns="))
+  ?.slice(12);
+const maxTurns = maxTurnsArgument === undefined ? Number.MAX_SAFE_INTEGER : Number(maxTurnsArgument);
+const requireRevisionApproval = process.argv.includes("--require-revision-approval");
+if (!Number.isInteger(maxTurns) || maxTurns <= 0) {
+  throw new Error("--max-turns must be a positive integer");
+}
 const stamp = Date.now();
 const sessions = [
   {
@@ -166,9 +168,22 @@ try {
   });
   await page.goto(webUrl, { waitUntil: "networkidle" });
   await page.getByText("Service connected", { exact: true }).waitFor();
+  let remainingTurns = maxTurns;
   for (const session of sessions) {
+    if (remainingTurns === 0) break;
     await createProject(page, session.title);
-    for (const turn of session.turns) results.push(await sendTurn(page, turn));
+    for (const turn of session.turns) {
+      if (remainingTurns === 0) break;
+      results.push(await sendTurn(page, turn));
+      remainingTurns -= 1;
+    }
+  }
+  if (requireRevisionApproval) {
+    assert.equal(
+      results.some((result) => result.cards.revision_approval > 0),
+      true,
+      "real planner turn produced no revision approval card",
+    );
   }
   assert.deepEqual(browserErrors, [], `browser errors: ${JSON.stringify(browserErrors)}`);
   const summary = {

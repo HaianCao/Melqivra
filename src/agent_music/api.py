@@ -69,6 +69,7 @@ from agent_music.backend_routing import (
 from agent_music.backends.ace_step import ACE_STEP_INSTRUMENTAL_DESCRIPTOR
 from agent_music.backends.fake_studio import FAKE_STUDIO_DESCRIPTOR
 from agent_music.backends.heartmula import HEARTMULA_DESCRIPTOR
+from agent_music.chat_actions import PendingChatActionResolver
 from agent_music.chat_repository import (
     ActiveChatTurnError,
     ChatConversation,
@@ -1237,11 +1238,42 @@ def create_app(
     resolved_evaluation_service = (
         EvaluationService(evaluation_repository) if evaluation_repository is not None else None
     )
+    generation_policies: tuple[BackendPolicy, ...] = DEFAULT_BACKEND_POLICIES
+    if resolved_settings.runner == "fake":
+        generation_policies = (*generation_policies, FAKE_BACKEND_POLICY)
+
+    def compile_generation_candidates(
+        repository: ProjectRepository,
+        *,
+        owner_id: UserId,
+        project_id: ProjectId,
+    ) -> tuple[GenerationCandidate, ...]:
+        return build_generation_candidates(
+            repository,
+            owner_id=owner_id,
+            project_id=project_id,
+            policies=generation_policies,
+        )
+
     resolved_chat_executor = chat_executor
     owns_chat_executor = False
     resolved_chat_service = (
-        ChatService(chat_repository, chat_executor)
-        if chat_repository is not None and chat_executor is not None
+        ChatService(
+            chat_repository,
+            chat_executor,
+            action_resolver=PendingChatActionResolver(
+                chats=chat_repository,
+                projects=project_repository,
+                approvals=approval_repository,
+                jobs=resolved_harness,
+                max_active_jobs=resolved_settings.api_max_active_jobs_per_user,
+                candidate_builder=compile_generation_candidates,
+            ),
+        )
+        if chat_repository is not None
+        and chat_executor is not None
+        and project_repository is not None
+        and approval_repository is not None
         else None
     )
     chat_tasks: set[asyncio.Task[None]] = set()
@@ -1281,6 +1313,14 @@ def create_app(
             resolved_chat_service = ChatService(
                 resolved_chat_repository,
                 resolved_chat_executor,
+                action_resolver=PendingChatActionResolver(
+                    chats=resolved_chat_repository,
+                    projects=resolved_project_repository,
+                    approvals=resolved_approval_repository,
+                    jobs=resolved_harness,
+                    max_active_jobs=resolved_settings.api_max_active_jobs_per_user,
+                    candidate_builder=compile_generation_candidates,
+                ),
             )
         app.state.chat_service = resolved_chat_service
         if resolved_settings.api_embedded_worker:
@@ -1630,15 +1670,11 @@ def create_app(
         project_id: ProjectId,
     ) -> tuple[GenerationCandidate, ...]:
         try:
-            policies: tuple[BackendPolicy, ...] = DEFAULT_BACKEND_POLICIES
-            if resolved_settings.runner == "fake":
-                policies = (*policies, FAKE_BACKEND_POLICY)
             return await asyncio.to_thread(
-                build_generation_candidates,
+                compile_generation_candidates,
                 repository,
                 owner_id=owner_id,
                 project_id=project_id,
-                policies=policies,
             )
         except KeyError:
             raise ApiError(

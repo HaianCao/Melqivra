@@ -432,6 +432,7 @@ _PROPOSAL_EDIT_TOOLS = {
 }
 
 _REVISION_DOCUMENT_TYPES = frozenset({"brief", "blueprint", "lyrics", "generation_plan"})
+_REVISION_EDIT_TOOLS = frozenset(f"{name}.edit" for name in _REVISION_DOCUMENT_TYPES)
 
 
 def _approval_event_data(call: ToolCall) -> JsonObject:
@@ -455,10 +456,10 @@ def _approval_event_data(call: ToolCall) -> JsonObject:
 def _approval_planner_detail(call: ToolCall) -> str:
     if call.name == "revision.accept":
         return (
-            "Tool requires approval. Revision acceptance cannot be granted through chat. "
-            "Tell the user to open the Documents view, select the named document and exact "
-            "revision, and use its Accept control. Do not refer to a Revisions tab or ask the "
-            "user to return to chat to finish acceptance."
+            "Tool requires approval. Tell the user which exact document is ready and ask them "
+            "to use its Accept button in chat or send the exact command 'accept'. Do not claim "
+            "acceptance until a later authoritative result confirms it. Documents remains an "
+            "optional manual review surface."
         )
     return "Tool requires approval"
 
@@ -585,7 +586,25 @@ class AgentHarness:
                     if creates_revision and isinstance(revision_id, str)
                     else EventKind.RESULT
                 )
-                yield AgentEvent(event_kind, result)
+                event_data = dict(result)
+                event_data["tool_name"] = call.name
+                event_data["tool_call_id"] = call.id
+                yield AgentEvent(event_kind, event_data)
+                if (
+                    event_kind is EventKind.DIFF
+                    and call.name in _REVISION_EDIT_TOOLS
+                    and isinstance(revision_id, str)
+                ):
+                    yield AgentEvent(
+                        EventKind.APPROVAL,
+                        {
+                            "tool_name": "revision.accept",
+                            "tool_call_id": f"{call.id}_accept",
+                            "action": "revision.accept",
+                            "document_type": call.name.removesuffix(".edit"),
+                            "revision_id": revision_id,
+                        },
+                    )
         raise PlannerError("Agent turn limit exceeded")
 
     @staticmethod
