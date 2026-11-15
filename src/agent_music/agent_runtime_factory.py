@@ -155,14 +155,14 @@ def _deadline_recovery_text(
             return (
                 "Phần sáng tác và kế hoạch tạo nhạc đã được kiểm tra, lưu an toàn trước "
                 "khi lượt làm việc hết thời gian. Chưa có audio hay công việc GPU nào được "
-                "bắt đầu. Bạn có thể xem các tài liệu hiện tại trong Documents; khi sẵn "
-                "sàng, hãy nói “đồng ý” hoặc dùng Generate để duyệt đúng kế hoạch hiện tại."
+                "bắt đầu. Bạn có thể xem các tài liệu hiện tại trong Documents và mở "
+                "Generate để kiểm tra những lựa chọn backend thực sự khả dụng."
             )
         return (
             "The creative documents and generation plan were validated and saved before "
             "the turn reached its deadline. No audio or GPU work has started. Review the "
-            "current documents, then say “yes” or use Generate to approve the exact current "
-            "plan when you are ready."
+            "current documents, then open Generate to check which backend options are "
+            "actually available."
         )
     labels = ", ".join(
         _DOCUMENT_LABELS[document_type]
