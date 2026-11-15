@@ -570,3 +570,7 @@ files; critical scheduler/job-store coverage remains 87%; wheel/sdist build and
 dependency audit pass with no known vulnerability. Focused tests cover both the
 Vietnamese completed-plan recovery and the unchanged no-progress error path. No
 new planner-provider, GPU, audio-generation, or paid operation occurred.
+Follow-up checkpoint `507b0c9` keeps the recovery capability-aware: it directs
+the user to Generate to inspect actually available backends instead of implying
+that an affirmative can always queue audio. The no-progress error path and all
+deadline/lease bounds remain unchanged.
