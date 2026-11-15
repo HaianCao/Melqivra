@@ -4,12 +4,26 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from unittest import mock
 
-from agent_music.agent_harness import AgentHarness, HarnessLimits
-from agent_music.agent_runtime_factory import build_configured_chat_executor
+from agent_music.agent_harness import (
+    AgentEvent,
+    AgentHarness,
+    AgentTimeLimitError,
+    EventKind,
+    HarnessLimits,
+    Message,
+    Role,
+    ToolContext,
+)
+from agent_music.agent_runtime_factory import (
+    ConfiguredChatExecutor,
+    build_configured_chat_executor,
+)
 from agent_music.config import HarnessSettings
+from agent_music.domain import ProjectId, UserId
 from agent_music.project_repository import SqliteProjectRepository
 from agent_music.tool_execution_repository import InMemoryToolExecutionRepository
 
@@ -23,7 +37,83 @@ class _ClosingExecutions(InMemoryToolExecutionRepository):
         self.closed = True
 
 
+class _DeadlineAfterSavedPlan:
+    def run_stream(
+        self,
+        context: ToolContext,
+        messages: Sequence[Message],
+        *,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> Iterator[AgentEvent]:
+        del context, messages, is_cancelled
+        for document_type in ("brief", "blueprint", "lyrics", "generation_plan"):
+            yield AgentEvent(
+                EventKind.DIFF,
+                {
+                    "tool_name": f"{document_type}.edit",
+                    "document_type": document_type,
+                },
+            )
+        yield AgentEvent(
+            EventKind.RESULT,
+            {"tool_name": "creative.contract.review", "candidate_count": 1},
+        )
+        raise AgentTimeLimitError("Agent time limit exceeded")
+
+
+class _DeadlineWithoutSavedWork:
+    def run_stream(
+        self,
+        context: ToolContext,
+        messages: Sequence[Message],
+        *,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> Iterator[AgentEvent]:
+        del context, messages, is_cancelled
+        if False:
+            yield AgentEvent(EventKind.RESULT, {})
+        raise AgentTimeLimitError("Agent time limit exceeded")
+
+
 class AgentRuntimeFactoryTests(unittest.TestCase):
+    def test_saved_plan_deadline_returns_vietnamese_recovery_response(self) -> None:
+        executions = _ClosingExecutions()
+        executor = ConfiguredChatExecutor(_DeadlineAfterSavedPlan(), executions)
+        events = tuple(
+            executor.run_stream(
+                ToolContext(
+                    UserId("usr_deadline"),
+                    ProjectId("prj_deadline"),
+                    "agent",
+                ),
+                (Message(Role.USER, "Tạo một bài hát sôi động về tình yêu đôi lứa."),),
+            )
+        )
+
+        self.assertEqual(EventKind.WARNING, events[-2].kind)
+        self.assertEqual("planner_summary_timeout", events[-2].data["code"])
+        self.assertEqual(EventKind.TEXT, events[-1].kind)
+        self.assertIn("đã được kiểm tra, lưu an toàn", events[-1].data["text"])
+        self.assertIn("Chưa có audio", events[-1].data["text"])
+        self.assertNotIn("time limit exceeded", events[-1].data["text"])
+
+    def test_deadline_without_authoritative_progress_remains_an_error(self) -> None:
+        executor = ConfiguredChatExecutor(
+            _DeadlineWithoutSavedWork(),
+            _ClosingExecutions(),
+        )
+        with self.assertRaisesRegex(AgentTimeLimitError, "time limit exceeded"):
+            tuple(
+                executor.run_stream(
+                    ToolContext(
+                        UserId("usr_deadline"),
+                        ProjectId("prj_deadline"),
+                        "agent",
+                    ),
+                    (Message(Role.USER, "Create a song."),),
+                )
+            )
+
     def test_unconfigured_planner_stays_explicitly_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             repository = SqliteProjectRepository(Path(temporary) / "projects.db")
