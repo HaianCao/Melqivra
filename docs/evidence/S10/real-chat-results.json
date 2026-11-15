@@ -275,6 +275,19 @@
     "rate_limited_responses": 0,
     "browser_errors": []
   },
+  "post_fix_chat_approval_verification": {
+    "status": "passed",
+    "language": "vi",
+    "planner_turn_count": 1,
+    "streamed_state_count": 31,
+    "revision_approval_cards_added": 1,
+    "system_logs_added": 4,
+    "rendered_markdown_tables": 1,
+    "response_sha256": "0c2768b3215741b4c0313aedf0eab8093283dfd564fb88f9c47ae612b6491f63",
+    "browser_errors": [],
+    "gpu_jobs": 0,
+    "audio_generation_activity": false
+  },
   "privacy": {
     "generated_response_text_stored": false,
     "generated_lyrics_stored": false,

@@ -75,9 +75,11 @@ class AgentRuntimeTests(unittest.TestCase):
             )
         )
         self.assertEqual(
-            (EventKind.PROPOSAL, EventKind.DIFF, EventKind.TEXT),
+            (EventKind.PROPOSAL, EventKind.DIFF, EventKind.APPROVAL, EventKind.TEXT),
             tuple(event.kind for event in events),
         )
+        self.assertEqual("lyrics", events[2].data["document_type"])
+        self.assertEqual("rev_new", events[2].data["revision_id"])
 
     def test_read_with_null_revision_is_a_result_not_a_diff(self) -> None:
         registry = ToolRegistry()
@@ -224,11 +226,11 @@ class AgentRuntimeTests(unittest.TestCase):
                         ),
                     )
                 feedback = messages[-1].content
-                if "Documents view" not in feedback or "Accept control" not in feedback:
-                    raise AssertionError("Planner did not receive authoritative UI guidance")
-                if "Revisions tab" not in feedback or "return to chat" not in feedback:
-                    raise AssertionError("Planner did not receive anti-hallucination guidance")
-                return PlannerReply("Review it in Documents.")
+                if "Accept button" not in feedback or "exact command 'accept'" not in feedback:
+                    raise AssertionError("Planner did not receive authoritative chat guidance")
+                if "Do not claim acceptance" not in feedback:
+                    raise AssertionError("Planner did not receive authority guidance")
+                return PlannerReply("Lyrics are ready. Use Accept or send `accept`.")
 
         registry = ToolRegistry()
         registry.register(
