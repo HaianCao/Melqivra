@@ -13,7 +13,11 @@ import remarkGfm from "remark-gfm";
 
 import { ApiError, studioApi } from "./api";
 import { diffJson } from "./diff";
-import { defaultDocumentPayload, DocumentPayloadEditor } from "./documentEditors";
+import {
+  defaultDocumentPayload,
+  DocumentPayloadEditor,
+  safeDocumentPresentation,
+} from "./documentEditors";
 import { EvaluationStudio } from "./EvaluationStudio";
 import type {
   ChatConversation,
@@ -553,7 +557,10 @@ function RevisionInspector({
   const comparisonTarget = draft ?? state?.working?.payload ?? null;
   const diff =
     selectedRevision != null && comparisonTarget !== null
-      ? diffJson(selectedRevision.payload, comparisonTarget)
+      ? diffJson(
+        safeDocumentPresentation(selectedRevision.payload),
+        safeDocumentPresentation(comparisonTarget),
+      )
       : [];
   return (
     <aside className="inspector" aria-labelledby="inspector-heading">

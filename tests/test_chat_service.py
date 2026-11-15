@@ -12,6 +12,7 @@ from agent_music.agent_harness import (
     AgentEvent,
     EventKind,
     Message,
+    PlannerError,
     ToolContext,
 )
 from agent_music.chat_repository import ChatEventKind, SqliteChatRepository
@@ -74,6 +75,20 @@ class _TextExecutor:
     ) -> Iterator[AgentEvent]:
         del context, messages, is_cancelled
         yield AgentEvent(EventKind.TEXT, {"text": self._text, "finish_reason": "stop"})
+
+
+class _PlannerFailureExecutor:
+    def run_stream(
+        self,
+        context: ToolContext,
+        messages: Sequence[Message],
+        *,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> Iterator[AgentEvent]:
+        del context, messages, is_cancelled
+        if False:
+            yield AgentEvent(EventKind.RESULT, {})
+        raise PlannerError("Planner transport failure")
 
 
 class ChatServiceTests(unittest.TestCase):
@@ -225,6 +240,44 @@ class ChatServiceTests(unittest.TestCase):
             response,
         )
         self.assertNotRegex(response, r"(?:rev|prj|job)_")
+
+    def test_planner_transport_failure_returns_a_retryable_vietnamese_reply(self) -> None:
+        service = ChatService(
+            self.chats,
+            _PlannerFailureExecutor(),
+            stream_interval_seconds=0,
+        )
+        claim = service.submit(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            content="Hãy tạo một bài hát tiếng Việt.",
+            client_message_id="msg_planner_failure",
+        )
+        service.execute_turn(owner_id=self.owner, project_id=self.project_id, claim=claim)
+
+        events = service.replay(
+            owner_id=self.owner,
+            project_id=self.project_id,
+            after_sequence=0,
+            limit=100,
+        ).items
+        self.assertEqual(ChatEventKind.ERROR, events[1].event_type)
+        response = next(
+            str(event.payload["text"]) for event in events if event.event_type is ChatEventKind.TEXT
+        )
+        self.assertIn("bị gián đoạn", response)
+        self.assertIn("gửi lại yêu cầu", response)
+        self.assertNotIn("transport failure", response.casefold())
+        self.assertEqual(
+            ["user", "assistant"],
+            [
+                turn.role.value
+                for turn in self.chats.list_turns(
+                    owner_id=self.owner,
+                    project_id=self.project_id,
+                )
+            ],
+        )
 
     def test_cancellation_during_text_stream_keeps_partial_deltas_without_history_turn(
         self,

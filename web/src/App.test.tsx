@@ -1492,7 +1492,11 @@ it("edits structured blueprint sections and keeps generation plans read only", a
           "generation_plan",
           revision("rev_plan", "generation_plan", {
             id: "doc_plan",
+            brief_revision_id: "rev_brief_source",
+            blueprint_revision_id: "rev_blueprint_source",
+            lyrics_revision_id: "rev_lyrics_source",
             operation: "text_to_music",
+            section_ids: ["sec_verse_1"],
             take_count: 2,
           }),
         ),
@@ -1516,6 +1520,12 @@ it("edits structured blueprint sections and keeps generation plans read only", a
       "Generation plans are compiled contracts and remain read-only in this editor.",
     ),
   ).not.toBeNull();
+  expect(screen.queryByText(/rev_brief_source/)).toBeNull();
+  expect(screen.queryByText(/rev_blueprint_source/)).toBeNull();
+  expect(screen.queryByText(/rev_lyrics_source/)).toBeNull();
+  expect(screen.queryByText(/doc_plan/)).toBeNull();
+  expect(screen.queryByText(/sec_verse_1/)).toBeNull();
+  expect(screen.getByText(/text_to_music/)).not.toBeNull();
   expect((screen.getByRole("button", { name: "Save revision" }) as HTMLButtonElement).disabled).toBe(
     true,
   );

@@ -224,6 +224,62 @@ class CreativeToolServiceTests(unittest.TestCase):
             rewrite_parameters["properties"]["replacements"]["additionalProperties"],
         )
 
+    def test_dependent_proposals_replace_a_reused_source_document_id(self) -> None:
+        brief_result = self.registry.invoke(
+            self.context,
+            ToolCall(
+                "brief_for_distinct_ids",
+                "creative.brief.propose",
+                {
+                    "document_id": "doc_brief",
+                    "concept": "Tin nhắn lúc hai giờ",
+                    "audience": "general",
+                    "language": "vi",
+                    "genres": ["synthwave", "pop"],
+                    "moods": ["playful"],
+                    "tempo_bpm": 118,
+                    "duration_seconds": 30,
+                    "vocal": "male lead",
+                },
+            ),
+        )
+        brief = brief_result["brief"]
+        self.assertIsInstance(brief, dict)
+        blueprint_result = self.registry.invoke(
+            self.context,
+            ToolCall(
+                "blueprint_with_reused_id",
+                "creative.blueprint.propose",
+                {"document_id": "doc_brief", "brief": brief},
+            ),
+        )
+        blueprint = blueprint_result["blueprint"]
+        self.assertIsInstance(blueprint, dict)
+        assert isinstance(blueprint, dict)
+        self.assertEqual("doc_blueprint", blueprint["id"])
+
+        first_section = blueprint["sections"][0]  # type: ignore[index]
+        self.assertIsInstance(first_section, dict)
+        lyrics_result = self.registry.invoke(
+            self.context,
+            ToolCall(
+                "lyrics_with_reused_id",
+                "creative.lyrics.propose",
+                {
+                    "document_id": "doc_blueprint",
+                    "brief": brief,
+                    "blueprint": blueprint,
+                    "candidates": {
+                        first_section["id"]: ["Màn hình sáng giữa đêm"],  # type: ignore[index]
+                    },
+                },
+            ),
+        )
+        lyrics = lyrics_result["lyrics"]
+        self.assertIsInstance(lyrics, dict)
+        assert isinstance(lyrics, dict)
+        self.assertEqual("doc_lyrics", lyrics["id"])
+
     def test_brief_normalizes_integer_form_tempo_from_planner(self) -> None:
         result = self.registry.invoke(
             self.context,

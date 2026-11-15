@@ -216,7 +216,31 @@ class ProjectToolService:
                 current_payload = self._repository.revision_payload(current_revision)
             proposed_payload = dict(payload)
             document_id = proposed_payload.get("id")
-            if not isinstance(document_id, str) or not document_id.strip():
+            occupied_document_ids: set[str] = set()
+            if current_payload is None:
+                index = self._repository.get_index(
+                    owner_id=context.user_id,
+                    project_id=context.project_id,
+                )
+                for selection in index.selections:
+                    if (
+                        selection.document_type == document_type
+                        or selection.working_revision_id is None
+                    ):
+                        continue
+                    revision = self._repository.get_revision(
+                        owner_id=context.user_id,
+                        project_id=context.project_id,
+                        revision_id=selection.working_revision_id,
+                    )
+                    other_id = self._repository.revision_payload(revision).get("id")
+                    if isinstance(other_id, str) and other_id.strip():
+                        occupied_document_ids.add(other_id)
+            if (
+                not isinstance(document_id, str)
+                or not document_id.strip()
+                or document_id in occupied_document_ids
+            ):
                 current_document_id = (
                     current_payload.get("id") if current_payload is not None else None
                 )

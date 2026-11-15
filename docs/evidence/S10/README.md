@@ -598,3 +598,39 @@ and npm audit. Chrome 157 passes desktop and 390px acceptance with compact chat
 generation actions, 30 axe rules, zero violations, zero browser errors, and no
 horizontal overflow. No planner, provider, GPU, audio-generation, or paid
 operation occurred.
+
+## Five-song Vietnamese client planning exercise
+
+An authorized real-browser exercise created five separate Vietnamese vocal-song
+projects through ordinary multi-turn chat. Each conversation covered a scoped
+Brief, a duration-balanced Blueprint, complete original Lyrics, a client-style
+Lyrics revision, and a two-take Generation Plan. All twenty documents were
+validated, committed as immutable revisions, and promoted to the current
+project selections. No generation candidate was offered because the default
+capability catalog still has no verified Vietnamese-vocal backend, and no GPU
+job or audio artifact was created.
+
+The longer run exposed three implementation defects. A planner could reuse a
+source document ID while proposing a dependent Blueprint or Lyrics document;
+the first direct edit of a document type could likewise accept an ID already
+owned by another type; and a planner transport failure could terminate the
+durable turn without a localized retry response. The proposal and edit
+boundaries now replace only conflicting structural IDs, preserve valid unique
+IDs, and cover both collision paths with regression tests. Planner transport
+failures retain the durable error event but also publish a bounded English or
+Vietnamese retry response without claiming that project state changed.
+
+The Documents UI now removes server-only IDs and checksums from both the
+read-only payload and revision diff presentation. The committed browser harness
+records only response/content hashes, timings, structural counts, project IDs,
+and backend candidate IDs; generated Lyrics and assistant prose remain outside
+tracked evidence. The complete gate discovers 414 Python tests (368 passed, 46
+expected infrastructure skips) with 87% critical scheduler/job-store coverage,
+strict mypy on 116 source files, successful package builds, and no known audited
+vulnerability. The fresh web gate passes 20 component/accessibility tests,
+typecheck, production build, and high-severity npm audit. This exercise makes no
+backend-quality claim and did not use a provider, GPU, or paid operation.
+The final read-only Chrome replay traverses all five projects, all twenty
+documents, and the zero-job/zero-candidate assertions with no browser error. The
+accelerated automation uses the existing configurable development quota at 600
+requests per minute; the normal product default remains unchanged.
