@@ -198,6 +198,63 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertIn(EventKind.WARNING, tuple(event.kind for event in failure_events))
         self.assertIn(EventKind.ERROR, tuple(event.kind for event in failure_events))
 
+    def test_revision_accept_approval_exposes_only_safe_review_target(self) -> None:
+        class CorrectedApprovalPlanner:
+            calls = 0
+
+            def complete(
+                self, messages: Sequence[Message], tools: Sequence[JsonObject]
+            ) -> PlannerReply:
+                del tools
+                self.calls += 1
+                if self.calls == 1:
+                    return PlannerReply(
+                        "",
+                        (
+                            ToolCall(
+                                "accept_exact",
+                                "revision.accept",
+                                {
+                                    "document_type": "lyrics",
+                                    "revision_id": "rev_candidate",
+                                    "expected_working_id": "rev_candidate",
+                                    "private_note": "must not be persisted in the event",
+                                },
+                            ),
+                        ),
+                    )
+                feedback = messages[-1].content
+                if "Documents view" not in feedback or "Accept control" not in feedback:
+                    raise AssertionError("Planner did not receive authoritative UI guidance")
+                if "Revisions tab" not in feedback or "return to chat" not in feedback:
+                    raise AssertionError("Planner did not receive anti-hallucination guidance")
+                return PlannerReply("Review it in Documents.")
+
+        registry = ToolRegistry()
+        registry.register(
+            ToolDefinition(
+                "revision.accept",
+                "accept",
+                {"type": "object"},
+                lambda context, arguments: {},
+                lambda context, arguments: True,
+                approval_action="revision.accept",
+            )
+        )
+        events = tuple(
+            AgentHarness(CorrectedApprovalPlanner(), registry).run_stream(
+                ToolContext(UserId("usr_one"), ProjectId("prj_one"), "agent"),
+                [Message(Role.USER, "accept the lyrics")],
+            )
+        )
+
+        approval = next(event for event in events if event.kind is EventKind.APPROVAL)
+        self.assertEqual("revision.accept", approval.data["action"])
+        self.assertEqual("lyrics", approval.data["document_type"])
+        self.assertEqual("rev_candidate", approval.data["revision_id"])
+        self.assertNotIn("expected_working_id", approval.data)
+        self.assertNotIn("private_note", approval.data)
+
     def test_cancel_prevents_tool_side_effect(self) -> None:
         invoked = False
 

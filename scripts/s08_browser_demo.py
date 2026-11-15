@@ -137,6 +137,17 @@ class DeterministicStudioExecutor:
                 },
             )
         yield AgentEvent(
+            EventKind.APPROVAL,
+            {
+                "tool_name": "revision.accept",
+                "tool_call_id": "call_s08_accept_brief",
+                "action": "revision.accept",
+                "error": "Tool requires approval",
+                "document_type": DocumentType.BRIEF.value,
+                "revision_id": str(brief_revision.id),
+            },
+        )
+        yield AgentEvent(
             EventKind.RESULT,
             {
                 "working_revision_ids": [

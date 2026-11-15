@@ -81,7 +81,10 @@ class ProjectToolService:
         registry.register(
             ToolDefinition(
                 "revision.accept",
-                "Accept a reviewed working revision.",
+                (
+                    "Accept a reviewed working revision. Chat cannot grant this approval; the "
+                    "user must use the exact revision's Accept control in the Documents view."
+                ),
                 _object_schema(
                     {
                         "document_type": {"type": "string"},

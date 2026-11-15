@@ -316,6 +316,7 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   expect(container.querySelector(".workspace.workspace-chat")).not.toBeNull();
   expect(screen.getByRole("heading", { name: "Revision-backed diff" })).not.toBeNull();
   expect(screen.getByRole("heading", { name: "Approval required" })).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Open Documents" })).not.toBeNull();
   expect(screen.getByRole("heading", { name: "Tool result" })).not.toBeNull();
   expect(screen.getByRole("heading", { name: "Review warning" })).not.toBeNull();
   expect(screen.getByRole("heading", { name: "Agent error" })).not.toBeNull();
@@ -382,6 +383,82 @@ it("replays durable typed chat cards and submits with a server cursor", async ()
   expect(
     (await axe(container, { rules: { "color-contrast": { enabled: false } } })).violations,
   ).toEqual([]);
+});
+
+it("routes revision approval cards to the exact authoritative Documents control", async () => {
+  window.history.replaceState({}, "", "/?project=prj_one&view=chat");
+  const conversation = {
+    id: "cnv_one",
+    project_id: lantern.id,
+    active_turn_id: null,
+    cancel_requested: false,
+    last_event_sequence: 1,
+    created_at: 1,
+    updated_at: 1,
+  };
+  const candidate = revision("rev_candidate", "lyrics", lyrics("Candidate line", false));
+  const candidateState = documentState("lyrics", candidate);
+  const acceptedState = documentState("lyrics", candidate, candidate);
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      jsonResponse({
+        user_id: "usr_local",
+        subject: "usr_local",
+        authentication_method: "development_header",
+        csrf_token: "csrf-approval",
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse({ items: [lantern], next_cursor: null }))
+    .mockResolvedValueOnce(jsonResponse({ project: lantern, selections: [] }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        conversation,
+        items: [
+          chatEvent(1, "approval", {
+            action: "revision.accept",
+            tool_name: "revision.accept",
+            tool_call_id: "call_accept",
+            error: "Tool requires approval",
+            document_type: "lyrics",
+            revision_id: candidate.id,
+          }),
+        ],
+        next_cursor: null,
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse(candidateState))
+    .mockResolvedValueOnce(jsonResponse(acceptedState));
+  stubStudioFetch(fetchMock);
+  const user = userEvent.setup();
+  render(<App />);
+
+  expect(await screen.findByRole("heading", { name: "Approval required" })).not.toBeNull();
+  expect(screen.queryByText("Pending server object")).toBeNull();
+  expect(screen.getByText(candidate.id)).not.toBeNull();
+  expect(screen.getByText("Lyrics")).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Review and accept in Documents" }));
+
+  expect(
+    await screen.findByRole("heading", { name: "Lantern song · Lyrics" }),
+  ).not.toBeNull();
+  const url = new URL(window.location.href);
+  expect(url.searchParams.get("view")).toBe("documents");
+  expect(url.searchParams.get("document")).toBe("lyrics");
+  expect(url.searchParams.get("revision")).toBe(candidate.id);
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/accept"))).toBe(false);
+
+  await user.click(await screen.findByRole("button", { name: "Accept" }));
+  expect(
+    (await screen.findByRole("button", { name: "Accepted" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  const acceptCall = fetchMock.mock.calls.find(([input]) => String(input).includes("/accept"));
+  expect(acceptCall?.[0]).toBe("/v1/projects/prj_one/documents/lyrics/accept");
+  expect(new Headers(acceptCall?.[1]?.headers).get("X-CSRF-Token")).toBe("csrf-approval");
+  expect(JSON.parse(String(acceptCall?.[1]?.body))).toEqual({
+    revision_id: candidate.id,
+    expected_working_revision_id: candidate.id,
+  });
 });
 
 it("coalesces durable response deltas and replaces them with the final reply", async () => {

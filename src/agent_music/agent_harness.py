@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, cast
 
-from agent_music.domain import JsonObject, JsonValue, ProjectId, UserId
+from agent_music.domain import JsonObject, JsonValue, ProjectId, UserId, validate_identifier
 from agent_music.tool_execution_repository import (
     AuditEvent,
     InMemoryToolExecutionRepository,
@@ -431,6 +431,37 @@ _PROPOSAL_EDIT_TOOLS = {
     "creative.plan.compile": "generation_plan.edit",
 }
 
+_REVISION_DOCUMENT_TYPES = frozenset({"brief", "blueprint", "lyrics", "generation_plan"})
+
+
+def _approval_event_data(call: ToolCall) -> JsonObject:
+    """Expose only bounded identifiers needed by a trusted approval surface."""
+
+    data: JsonObject = {"action": call.name}
+    if call.name != "revision.accept":
+        return data
+    document_type = call.arguments.get("document_type")
+    revision_id = call.arguments.get("revision_id")
+    if isinstance(document_type, str) and document_type in _REVISION_DOCUMENT_TYPES:
+        data["document_type"] = document_type
+    if isinstance(revision_id, str) and revision_id.startswith("rev_"):
+        try:
+            data["revision_id"] = validate_identifier(revision_id)
+        except ValueError:
+            pass
+    return data
+
+
+def _approval_planner_detail(call: ToolCall) -> str:
+    if call.name == "revision.accept":
+        return (
+            "Tool requires approval. Revision acceptance cannot be granted through chat. "
+            "Tell the user to open the Documents view, select the named document and exact "
+            "revision, and use its Accept control. Do not refer to a Revisions tab or ask the "
+            "user to return to chat to finish acceptance."
+        )
+    return "Tool requires approval"
+
 
 class AgentHarness:
     """Execute bounded planner turns without granting infrastructure authority."""
@@ -513,23 +544,25 @@ class AgentHarness:
                 try:
                     result = self._registry.invoke(context, call)
                 except ToolPolicyError as error:
-                    planner_error = error.planner_detail or str(error)
+                    approval_required = str(error) == "Tool requires approval"
+                    planner_error = error.planner_detail or (
+                        _approval_planner_detail(call) if approval_required else str(error)
+                    )
                     signature = (call.name, planner_error)
                     failures[signature] = failures.get(signature, 0) + 1
-                    event_kind = (
-                        EventKind.APPROVAL
-                        if str(error) == "Tool requires approval"
-                        else EventKind.WARNING
-                    )
+                    event_kind = EventKind.APPROVAL if approval_required else EventKind.WARNING
                     if failures[signature] >= self._limits.max_repeated_failures:
                         event_kind = EventKind.ERROR
+                    event_data: JsonObject = {
+                        "tool_name": call.name,
+                        "tool_call_id": call.id,
+                        "error": str(error),
+                    }
+                    if approval_required:
+                        event_data.update(_approval_event_data(call))
                     yield AgentEvent(
                         event_kind,
-                        {
-                            "tool_name": call.name,
-                            "tool_call_id": call.id,
-                            "error": str(error),
-                        },
+                        event_data,
                     )
                     if failures[signature] >= self._limits.max_repeated_failures:
                         raise PlannerError("Agent repeated the same tool failure") from error

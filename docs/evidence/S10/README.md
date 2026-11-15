@@ -365,3 +365,36 @@ claim-ineligible synthetic evaluation evidence. These results make no native
 Vietnamese speaker or music-quality claim.
 
 Machine-readable configured-planner evidence: `real-chat-results.json`.
+
+## Revision-approval routing repair
+
+A configured-planner conversation exposed a misleading approval dead end. The
+agent correctly could not accept a revision through chat, but the approval card
+invented a `Pending server object` label, did not preserve the target document
+or revision, and the follow-up prose referred to a nonexistent Revisions tab.
+
+The agent harness now publishes only the bounded identifiers required for
+reviewing `revision.accept`: `document_type` and `revision_id`. It does not copy
+the expected-working fence or unrelated tool arguments into durable chat
+events. Trusted planner feedback now directs the user to the exact Accept
+control in Documents and explicitly forbids suggesting a Revisions tab or a
+return to chat for acceptance.
+
+The approval card no longer fabricates an approval object. Its keyboard-accessible
+`Review and accept in Documents` action opens the named document and exact
+revision while leaving acceptance untouched. The authoritative mutation still
+occurs only when the user presses Accept, through the existing fenced server
+endpoint with the current working revision ID.
+
+The complete gate discovers 398 Python tests: 352 pass and 46 expected
+infrastructure tests skip. Ruff, strict mypy on 115 source files, 87% critical
+coverage, wheel/sdist, and dependency audit pass. PostgreSQL 17 passes all 46
+migration and adapter contracts. A fresh `npm ci` followed by the web gate
+passes 18 component/accessibility tests, strict typecheck, production build,
+and the high-severity audit. Chrome 157 verifies the approval-card route at
+1440 x 1000 and 390 x 844 alongside durable streaming and Markdown tables,
+with 29 axe rules, zero violations, zero browser errors, and no horizontal
+overflow. No planner, GPU, provider-control-plane, or paid operation ran for
+this repair.
+
+Updated machine-readable evidence: `browser-acceptance-results.json`.
