@@ -1,0 +1,71 @@
+{
+  "approved_max_metered_usd": 1.0,
+  "automatic_retry": false,
+  "estimated_aggregate_public_list_max_usd": 0.645212,
+  "experiment_id": "s10_vi_full_song_pilot_20261116",
+  "fallback": false,
+  "jobs": [
+    {
+      "attempt_count": 1,
+      "backend_id": "heartmula_3b_vi_experimental",
+      "duration_seconds": 137.480922,
+      "failure": {
+        "allocated_gib": 13.98,
+        "classification": "cuda_out_of_memory",
+        "free_mib": 217.25,
+        "requested_mib": 402.0,
+        "reserved_unallocated_mib": 261.66,
+        "total_capacity_gib": 14.58
+      },
+      "job_id": "5ab0d1c2-ac61-4981-a068-b2372d6eda2a",
+      "published_take_count": 0,
+      "state": "failed"
+    },
+    {
+      "artifact_transfer_seconds": 11.209225,
+      "attempt_count": 1,
+      "backend_id": "ace_step_float32_vi_experimental",
+      "backend_revision": "44c15413f6dc9b55acfbd214209dbb6c0aac74b9",
+      "execution_and_queue_seconds": 145.05527,
+      "gpu": "Tesla T4",
+      "job_id": "38f29c44-3622-4dd8-8ab4-4d05b68fc4ce",
+      "model_execution_seconds": 34.642584,
+      "peak_vram_bytes": 13023777280,
+      "precision": "float32",
+      "published_take_count": 1,
+      "state": "succeeded"
+    }
+  ],
+  "lm_used": false,
+  "project_count": 1,
+  "provider": "modal",
+  "provider_apps_stopped_with_zero_tasks": true,
+  "provider_cli_version": "1.6.3",
+  "published": [
+    {
+      "audio_artifact_id": "art_72ef6995e524e1e191d05c5b_wav",
+      "audio_sha256": "345d59a9930627e5dea7dcd269383b71847dcd178d9c711477a127b17e00961c",
+      "audio_size_bytes": 34560078,
+      "backend_id": "ace_step_float32_vi_experimental",
+      "manifest_artifact_id": "art_72ef6995e524e1e191d05c5b_manifest",
+      "project_id": "prj_3ada9faee19f4cb58218fc5b148a5fe6",
+      "take_id": "take_72ef6995e524e1e191d05c5b",
+      "validation": {
+        "absolute_peak": 0.891265869140625,
+        "channels": 2,
+        "clipped": false,
+        "duration_matches": true,
+        "duration_seconds": 180.0,
+        "finite_samples": true,
+        "passed": true,
+        "rms_dbfs": -16.60363968676988,
+        "sample_rate_hz": 48000,
+        "sample_width_bytes": 2,
+        "silent": false
+      }
+    }
+  ],
+  "reference_media_used": false,
+  "request_checksum": "2cc551672dd9db161b19cadbee2b8fcb04844add7fd89cae3c2524d196ee27e4",
+  "schema_version": 1
+}
