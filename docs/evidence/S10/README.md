@@ -741,3 +741,27 @@ not a Vietnamese quality claim, and it does not authorize retrying HeartMuLa or
 rendering the remaining eight files.
 
 Machine-readable evidence: `vietnamese-full-song-pilot-attempt-1.json`.
+
+## Project-navigation quota resilience
+
+The full-song client exercise left 724--931 durable chat events in each of the
+five main projects. The browser previously replayed those histories in 50-event
+pages on every selection, while active text polling ran every 150 milliseconds.
+Repeated project navigation could therefore exhaust the normal 120-request
+minute and the shell misleadingly rendered the resulting HTTP 429 as a service
+outage.
+
+The web client now loads 100 events per page and keeps bounded in-memory caches
+for project details, completed chat replay, generation overview, take listings,
+and authorized audio blobs. Inactive replay is revalidated after 60 seconds;
+active text polling is 750 milliseconds, leaving quota headroom while retaining
+visible streaming. Cache deletion follows project deletion, and document edits
+refresh the cached selection fence.
+
+A real Chrome run traversed all 11 projects four times, for 44 project changes.
+It completed with 97 API responses, zero HTTP 429 responses, 23 requests still
+available in the 120-request window, and one WAV download rather than repeated
+34.56 MB transfers. The component regression also proves that returning to a
+project reuses its authoritative replay and detail snapshot.
+
+Machine-readable evidence: `project-navigation-quota-results.json`.

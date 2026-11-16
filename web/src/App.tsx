@@ -33,6 +33,7 @@ import type {
   JobEvent,
   JsonObject,
   Project,
+  ProjectDetail,
   RevisionSelection,
   ProjectTake,
   Revision,
@@ -62,6 +63,13 @@ interface StoredDraft {
 interface RevisionReviewTarget {
   documentType: DocumentType;
   revisionId: string;
+}
+
+interface ChatReplaySnapshot {
+  conversation: ChatConversation;
+  events: ChatEvent[];
+  cursor: number;
+  cachedAt: number;
 }
 
 function readableError(error: unknown): string {
@@ -1053,7 +1061,7 @@ export function chatReplayPollMilliseconds(
   const receivingText = events.some(
     (event) => event.turn_id === activeTurnId && event.event_type === "text_delta",
   );
-  return receivingText ? 150 : 1000;
+  return receivingText ? 750 : 1000;
 }
 
 export function generationOverviewCanLoad(
@@ -1066,11 +1074,15 @@ export function generationOverviewCanLoad(
 function ChatStudio({
   project,
   selections,
+  replayCache,
+  generationCache,
   announce,
   onOpenGeneration,
 }: {
   project: Project;
   selections: RevisionSelection[];
+  replayCache: Map<string, ChatReplaySnapshot>;
+  generationCache: Map<string, GenerationOverview | null>;
   announce: (message: string) => void;
   onOpenGeneration: () => void;
 }) {
@@ -1084,6 +1096,7 @@ function ChatStudio({
   const [generationBusyBackend, setGenerationBusyBackend] = useState<string | null>(null);
   const [generationJobs, setGenerationJobs] = useState<Map<string, string>>(new Map());
   const cursor = useRef(0);
+  const eventsRef = useRef<ChatEvent[]>([]);
   const polling = useRef(false);
   const endMarker = useRef<HTMLDivElement | null>(null);
   const composer = useRef<HTMLTextAreaElement | null>(null);
@@ -1114,7 +1127,7 @@ function ChatStudio({
       const received: ChatEvent[] = [];
       let latestConversation: ChatConversation | null = null;
       while (true) {
-        const page = await studioApi.chatEvents(project.id, String(nextAfter), 50);
+        const page = await studioApi.chatEvents(project.id, String(nextAfter), 100);
         received.push(...page.items);
         latestConversation = page.conversation;
         const last = page.items.at(-1);
@@ -1123,13 +1136,21 @@ function ChatStudio({
         nextAfter = Number(page.next_cursor);
       }
       cursor.current = nextAfter;
+      const source = replace ? received : [...eventsRef.current, ...received];
+      const merged = [...new Map(source.map((event) => [event.sequence, event])).values()].sort(
+        (left, right) => left.sequence - right.sequence,
+      );
+      eventsRef.current = merged;
+      setEvents(merged);
       setConversation(latestConversation);
-      setEvents((current) => {
-        const source = replace ? received : [...current, ...received];
-        return [...new Map(source.map((event) => [event.sequence, event])).values()].sort(
-          (left, right) => left.sequence - right.sequence,
-        );
-      });
+      if (latestConversation !== null) {
+        replayCache.set(project.id, {
+          conversation: latestConversation,
+          events: merged,
+          cursor: nextAfter,
+          cachedAt: Date.now(),
+        });
+      }
       setLoadError(null);
     } catch (error) {
       const message = readableError(error);
@@ -1143,8 +1164,23 @@ function ChatStudio({
 
   useEffect(() => {
     let active = true;
+    const cached = replayCache.get(project.id);
+    if (cached !== undefined) {
+      cursor.current = cached.cursor;
+      eventsRef.current = cached.events;
+      setConversation(cached.conversation);
+      setEvents(cached.events);
+      setLoadState("ready");
+      if (Date.now() - cached.cachedAt >= 60_000) {
+        void replay(cached.cursor).catch(() => undefined);
+      }
+      return () => {
+        active = false;
+      };
+    }
     setLoadState("loading");
     cursor.current = 0;
+    eventsRef.current = [];
     replay(0, true)
       .then(() => {
         if (active) setLoadState("ready");
@@ -1202,8 +1238,15 @@ function ChatStudio({
 
   useEffect(() => {
     let current = true;
-    if (!generationOverviewCanLoad(generationReady, activeTurnId)) {
+    if (loadState !== "ready" || !generationOverviewCanLoad(generationReady, activeTurnId)) {
       setGenerationOverview(null);
+      return () => {
+        current = false;
+      };
+    }
+    const cacheKey = `${project.id}:${generationContractKey}`;
+    if (generationCache.has(cacheKey)) {
+      setGenerationOverview(generationCache.get(cacheKey) ?? null);
       return () => {
         current = false;
       };
@@ -1211,19 +1254,22 @@ function ChatStudio({
     studioApi
       .generation(project.id)
       .then((overview) => {
+        generationCache.set(cacheKey, overview);
         if (current) setGenerationOverview(overview);
       })
       .catch((error: unknown) => {
         if (!current) return;
         setGenerationOverview(null);
-        if (!(error instanceof ApiError && error.code === "generation_contract_incomplete")) {
+        if (error instanceof ApiError && error.code === "generation_contract_incomplete") {
+          generationCache.set(cacheKey, null);
+        } else {
           announce(readableError(error));
         }
       });
     return () => {
       current = false;
     };
-  }, [activeTurnId, generationContractKey, generationReady, project.id]);
+  }, [activeTurnId, generationContractKey, generationReady, loadState, project.id]);
 
   useEffect(() => {
     const durableJobs = new Map<string, string>();
@@ -2808,10 +2854,12 @@ function takeNestedText(
 function AudioTake({
   take,
   label,
+  audioBlobCache,
   matchedVolume = 1,
 }: {
   take: ProjectTake;
   label: string;
+  audioBlobCache: Map<string, Promise<Blob>>;
   matchedVolume?: number;
 }) {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -2822,8 +2870,12 @@ function AudioTake({
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
-    studioApi
-      .artifactBlob(take.audio_artifact.id)
+    let audio = audioBlobCache.get(take.audio_artifact.id);
+    if (audio === undefined) {
+      audio = studioApi.artifactBlob(take.audio_artifact.id);
+      audioBlobCache.set(take.audio_artifact.id, audio);
+    }
+    audio
       .then((blob) => {
         if (!active) return;
         objectUrl = URL.createObjectURL(blob);
@@ -2831,6 +2883,9 @@ function AudioTake({
         setError(null);
       })
       .catch((failure: unknown) => {
+        if (audioBlobCache.get(take.audio_artifact.id) === audio) {
+          audioBlobCache.delete(take.audio_artifact.id);
+        }
         if (active) setError(readableError(failure));
       });
     return () => {
@@ -2881,11 +2936,15 @@ function AudioTake({
 
 function PlaybackDock({
   project,
+  takeCache,
+  audioBlobCache,
   announce,
   expanded,
   onToggle,
 }: {
   project: Project | null;
+  takeCache: Map<string, ProjectTake[]>;
+  audioBlobCache: Map<string, Promise<Blob>>;
   announce: (message: string) => void;
   expanded: boolean;
   onToggle: () => void;
@@ -2909,19 +2968,26 @@ function PlaybackDock({
     onToggle();
   }
 
+  function applyTakes(next: ProjectTake[]) {
+    setTakes(next);
+    setSlotA((current) =>
+      next.some((take) => take.id === current) ? current : next[0]?.id ?? null,
+    );
+    setSlotB((current) =>
+      next.some((take) => take.id === current)
+        ? current
+        : next[1]?.id ?? next[0]?.id ?? null,
+    );
+    setError(null);
+    setLoadState("ready");
+  }
+
   async function load() {
     if (project === null) return;
     try {
       const next = await studioApi.allTakes(project.id);
-      setTakes(next);
-      setSlotA((current) => (next.some((take) => take.id === current) ? current : next[0]?.id ?? null));
-      setSlotB((current) =>
-        next.some((take) => take.id === current)
-          ? current
-          : next[1]?.id ?? next[0]?.id ?? null,
-      );
-      setError(null);
-      setLoadState("ready");
+      takeCache.set(project.id, next);
+      applyTakes(next);
     } catch (failure) {
       const message = readableError(failure);
       setError(message);
@@ -2936,6 +3002,11 @@ function PlaybackDock({
     setSlotB(null);
     if (project === null) {
       setLoadState("ready");
+      return;
+    }
+    const cached = takeCache.get(project.id);
+    if (cached !== undefined) {
+      applyTakes(cached);
       return;
     }
     setLoadState("loading");
@@ -3027,8 +3098,24 @@ function PlaybackDock({
             </label>
           </div>
           <div className="take-comparison-grid">
-            {first !== null ? <AudioTake key={`a-${first.id}`} take={first} label="Take A" matchedVolume={firstVolume} /> : null}
-            {second !== null ? <AudioTake key={`b-${second.id}`} take={second} label="Take B" matchedVolume={secondVolume} /> : null}
+            {first !== null ? (
+              <AudioTake
+                key={`a-${first.id}`}
+                take={first}
+                label="Take A"
+                audioBlobCache={audioBlobCache}
+                matchedVolume={firstVolume}
+              />
+            ) : null}
+            {second !== null ? (
+              <AudioTake
+                key={`b-${second.id}`}
+                take={second}
+                label="Take B"
+                audioBlobCache={audioBlobCache}
+                matchedVolume={secondVolume}
+              />
+            ) : null}
           </div>
         </>
       ) : null}
@@ -3051,6 +3138,11 @@ export default function App() {
   const [narrowViewport, setNarrowViewport] = useState(false);
   const [announcement, setAnnouncement] = useState("Loading studio…");
   const selectionSequence = useRef(0);
+  const projectDetailCache = useRef<Map<string, ProjectDetail>>(new Map());
+  const chatReplayCache = useRef<Map<string, ChatReplaySnapshot>>(new Map());
+  const generationOverviewCache = useRef<Map<string, GenerationOverview | null>>(new Map());
+  const takeCache = useRef<Map<string, ProjectTake[]>>(new Map());
+  const audioBlobCache = useRef<Map<string, Promise<Blob>>>(new Map());
 
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
@@ -3072,8 +3164,10 @@ export default function App() {
     const sequence = selectionSequence.current + 1;
     selectionSequence.current = sequence;
     try {
-      const detail = await studioApi.project(project.id);
+      const cached = projectDetailCache.current.get(project.id);
+      const detail = cached ?? await studioApi.project(project.id);
       if (selectionSequence.current !== sequence) return;
+      projectDetailCache.current.set(project.id, detail);
       const requestedProjectId = new URLSearchParams(window.location.search).get("project");
       const preservedReviewTarget =
         requestedProjectId === detail.project.id && workspaceMode === "documents"
@@ -3140,6 +3234,7 @@ export default function App() {
     try {
       const detail = await studioApi.importProject(archive);
       setProjects((current) => [...current, detail.project]);
+      projectDetailCache.current.set(detail.project.id, detail);
       setSelected(detail.project);
       setSelectedSelections(detail.selections);
       setRevisionReviewTarget(null);
@@ -3157,6 +3252,10 @@ export default function App() {
       setProjects((current) =>
         current.map((item) => (item.id === renamed.id ? renamed : item)),
       );
+      const cached = projectDetailCache.current.get(renamed.id);
+      if (cached !== undefined) {
+        projectDetailCache.current.set(renamed.id, { ...cached, project: renamed });
+      }
       if (selected?.id === renamed.id) setSelected(renamed);
       setAnnouncement(`${project.title} renamed to ${renamed.title}.`);
     } catch (error) {
@@ -3168,6 +3267,14 @@ export default function App() {
   async function deleteProject(project: Project) {
     try {
       await studioApi.deleteProject(project.id);
+      projectDetailCache.current.delete(project.id);
+      chatReplayCache.current.delete(project.id);
+      const cachedTakes = takeCache.current.get(project.id) ?? [];
+      for (const take of cachedTakes) audioBlobCache.current.delete(take.audio_artifact.id);
+      takeCache.current.delete(project.id);
+      for (const key of generationOverviewCache.current.keys()) {
+        if (key.startsWith(`${project.id}:`)) generationOverviewCache.current.delete(key);
+      }
       const remaining = projects.filter((item) => item.id !== project.id);
       setProjects(remaining);
       if (selected?.id === project.id) {
@@ -3209,14 +3316,23 @@ export default function App() {
   }
 
   function applyDocumentState(state: DocumentState) {
-    setSelectedSelections((current) => [
-      ...current.filter((selection) => selection.document_type !== state.document_type),
-      {
-        document_type: state.document_type,
-        working_revision_id: state.working_revision_id,
-        accepted_revision_id: state.accepted_revision_id,
-      },
-    ]);
+    setSelectedSelections((current) => {
+      const next = [
+        ...current.filter((selection) => selection.document_type !== state.document_type),
+        {
+          document_type: state.document_type,
+          working_revision_id: state.working_revision_id,
+          accepted_revision_id: state.accepted_revision_id,
+        },
+      ];
+      if (selected !== null) {
+        const cached = projectDetailCache.current.get(selected.id);
+        if (cached !== undefined) {
+          projectDetailCache.current.set(selected.id, { ...cached, selections: next });
+        }
+      }
+      return next;
+    });
   }
 
   function openDocuments(target: RevisionReviewTarget | null) {
@@ -3372,6 +3488,8 @@ export default function App() {
               key={`chat-${selected.id}`}
               project={selected}
               selections={selectedSelections}
+              replayCache={chatReplayCache.current}
+              generationCache={generationOverviewCache.current}
               announce={setAnnouncement}
               onOpenGeneration={() => changeWorkspaceMode("generation")}
             />
@@ -3406,6 +3524,8 @@ export default function App() {
           )}
           <PlaybackDock
             project={selected}
+            takeCache={takeCache.current}
+            audioBlobCache={audioBlobCache.current}
             announce={setAnnouncement}
             expanded={takeLibraryOpen}
             onToggle={toggleTakeLibrary}
