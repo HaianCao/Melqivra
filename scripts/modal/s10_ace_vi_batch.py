@@ -32,10 +32,28 @@ from agent_music.s05_ace_probe import (  # noqa: E402
 )
 from agent_music.s10_vi_experiment import (  # noqa: E402
     ACE_EXPERIMENT_BACKEND_ID,
-    EXPERIMENT_ID,
-    experiment_request_checksum,
-    song_contract_from_json,
-    validate_experiment_authorization,
+)
+from agent_music.s10_vi_experiment import (  # noqa: E402
+    EXPERIMENT_ID as LEGACY_EXPERIMENT_ID,
+)
+from agent_music.s10_vi_experiment import (  # noqa: E402
+    experiment_request_checksum as legacy_request_checksum,
+)
+from agent_music.s10_vi_experiment import (  # noqa: E402
+    song_contract_from_json as legacy_song_contract_from_json,
+)
+from agent_music.s10_vi_experiment import (  # noqa: E402
+    validate_experiment_authorization as validate_legacy_authorization,
+)
+from agent_music.s10_vi_full_song_pilot import (  # noqa: E402
+    EXPERIMENT_ID as FULL_SONG_EXPERIMENT_ID,
+)
+from agent_music.s10_vi_full_song_pilot import (  # noqa: E402
+    pilot_request_checksum,
+    validate_pilot_authorization,
+)
+from agent_music.s10_vi_full_song_pilot import (  # noqa: E402
+    song_contract_from_json as full_song_contract_from_json,
 )
 
 APP_NAME = "melqivra-s10-ace-vi-batch"
@@ -45,7 +63,7 @@ SOURCE_REPOSITORY = ACE_FLOAT32_REPOSITORY
 REMOTE_ROOT = Path("/opt/melqivra")
 REMOTE_SOURCE = Path("/opt/ACE-Step-1.5-float32-fix")
 CACHE_KEY = f"ace-step-1.5-{ACE_UPSTREAM_BASE_REVISION[:12]}"
-RUN_ROOT = CACHE_ROOT / "runs" / "s10" / EXPERIMENT_ID / "ace"
+RUNS_ROOT = CACHE_ROOT / "runs" / "s10"
 VOLUME_NAME = "melqivra-s01-model-cache-dce621408bee"
 
 volume = modal.Volume.from_name(VOLUME_NAME)
@@ -151,29 +169,41 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _request(request_json: str) -> tuple[str, tuple[Any, ...], dict[str, object]]:
+def _request(request_json: str) -> tuple[str, str, tuple[Any, ...], dict[str, object]]:
     raw = json.loads(request_json)
     if not isinstance(raw, dict):
         raise ValueError("Experiment request must be an object")
-    if raw.get("experiment_id") != EXPERIMENT_ID:
-        raise ValueError("Experiment identity changed")
+    experiment_id = raw.get("experiment_id")
     if raw.get("backend_id") != ACE_EXPERIMENT_BACKEND_ID:
         raise ValueError("ACE batch selected a different backend")
     raw_songs = raw.get("songs")
     if not isinstance(raw_songs, list) or not all(isinstance(item, dict) for item in raw_songs):
         raise ValueError("Experiment songs must be an object array")
-    songs = tuple(song_contract_from_json(cast(dict[str, object], item)) for item in raw_songs)
-    checksum = experiment_request_checksum(songs)
+    songs: tuple[Any, ...]
+    if experiment_id == LEGACY_EXPERIMENT_ID:
+        songs = tuple(
+            legacy_song_contract_from_json(cast(dict[str, object], item)) for item in raw_songs
+        )
+        checksum = legacy_request_checksum(songs)
+        validate_authorization = validate_legacy_authorization
+    elif experiment_id == FULL_SONG_EXPERIMENT_ID:
+        songs = tuple(
+            full_song_contract_from_json(cast(dict[str, object], item)) for item in raw_songs
+        )
+        checksum = pilot_request_checksum(songs)
+        validate_authorization = validate_pilot_authorization
+    else:
+        raise ValueError("Experiment identity changed")
     if raw.get("request_checksum") != checksum:
         raise ValueError("Experiment request checksum changed")
     authorization = raw.get("authorization")
     if not isinstance(authorization, dict):
         raise ValueError("Experiment authorization must be an object")
-    validate_experiment_authorization(
+    validate_authorization(
         cast(dict[str, object], authorization),
         request_checksum=checksum,
     )
-    return checksum, songs, cast(dict[str, object], authorization)
+    return str(experiment_id), checksum, songs, cast(dict[str, object], authorization)
 
 
 def _normalize_pcm16(source: Path, destination: Path) -> None:
@@ -208,7 +238,7 @@ def _normalize_pcm16(source: Path, destination: Path) -> None:
 def run_batch(request_json: str) -> str:
     """Generate five direct Vietnamese vocals with no LM or reference media."""
 
-    checksum, songs, _authorization = _request(request_json)
+    experiment_id, checksum, songs, _authorization = _request(request_json)
     gpu_name = _assert_t4()
     _restore_cache()
     benchmark = importlib.import_module("s01_benchmark")
@@ -229,7 +259,8 @@ def run_batch(request_json: str) -> str:
     if not initialized:
         raise RuntimeError(f"ACE DiT initialization failed: {status}")
     observed_precision = benchmark.validate_observed_precision("float32", dit_handler.dtype)
-    output_root = RUN_ROOT / checksum
+    backend_run_root = RUNS_ROOT / experiment_id / "ace"
+    output_root = backend_run_root / checksum
     if output_root.exists():
         raise FileExistsError("ACE experiment output already exists")
     output_root.mkdir(parents=True)
@@ -308,14 +339,14 @@ def run_batch(request_json: str) -> str:
             torch.cuda.empty_cache()
         volume.commit()
     except BaseException:
-        if output_root.exists() and output_root.parent == RUN_ROOT:
+        if output_root.exists() and output_root.parent == backend_run_root:
             shutil.rmtree(output_root)
             volume.commit()
         raise
     return json.dumps(
         {
             "status": "succeeded",
-            "experiment_id": EXPERIMENT_ID,
+            "experiment_id": experiment_id,
             "backend_id": ACE_EXPERIMENT_BACKEND_ID,
             "backend_revision": SOURCE_REVISION,
             "request_checksum": checksum,
