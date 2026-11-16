@@ -739,7 +739,7 @@ it("coalesces durable response deltas and replaces them with the final reply", a
   );
 });
 
-it("polls slowly during planner work and accelerates only for active text deltas", () => {
+it("keeps planner polling responsive without exceeding the request quota", () => {
   const proposal = chatEvent(2, "proposal", { tool_name: "brief.edit" });
   const activeDelta = chatEvent(3, "text_delta", { text: "One ", stream_id: "turn_agent" });
   const otherTurnDelta = { ...activeDelta, turn_id: "turn_other" };
@@ -747,7 +747,82 @@ it("polls slowly during planner work and accelerates only for active text deltas
   expect(chatReplayPollMilliseconds(null, [])).toBeNull();
   expect(chatReplayPollMilliseconds("turn_agent", [proposal])).toBe(1000);
   expect(chatReplayPollMilliseconds("turn_agent", [proposal, otherTurnDelta])).toBe(1000);
-  expect(chatReplayPollMilliseconds("turn_agent", [proposal, activeDelta])).toBe(150);
+  expect(chatReplayPollMilliseconds("turn_agent", [proposal, activeDelta])).toBe(750);
+});
+
+it("reuses cached chat history when switching repeatedly between projects", async () => {
+  window.history.replaceState({}, "", "/?project=prj_one&view=chat");
+  const lanternConversation = {
+    id: "cnv_one",
+    project_id: lantern.id,
+    active_turn_id: null,
+    cancel_requested: false,
+    last_event_sequence: 1,
+    created_at: 1,
+    updated_at: 1,
+  };
+  const harborConversation = {
+    ...lanternConversation,
+    id: "cnv_two",
+    project_id: harbor.id,
+  };
+  const harborEvent = {
+    ...chatEvent(1, "text", { text: "Harbor history" }),
+    conversation_id: "cnv_two",
+  };
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      jsonResponse({
+        user_id: "usr_local",
+        subject: "usr_local",
+        authentication_method: "development_header",
+        csrf_token: null,
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse({ items: [lantern, harbor], next_cursor: null }))
+    .mockResolvedValueOnce(jsonResponse({ project: lantern, selections: [] }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        conversation: lanternConversation,
+        items: [chatEvent(1, "text", { text: "Lantern history" })],
+        next_cursor: null,
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse({ project: harbor, selections: [] }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        conversation: harborConversation,
+        items: [harborEvent],
+        next_cursor: null,
+      }),
+    );
+  stubStudioFetch(fetchMock);
+  const user = userEvent.setup();
+  render(<App />);
+
+  expect(await screen.findByText("Lantern history")).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Harbor song" }));
+  expect(await screen.findByText("Harbor history")).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Lantern song" }));
+  expect(await screen.findByText("Lantern history")).not.toBeNull();
+
+  await waitFor(() => {
+    const replayCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes("/chat/events"),
+    );
+    expect(replayCalls).toHaveLength(2);
+  });
+  const lanternDetailCalls = fetchMock.mock.calls.filter(([url]) =>
+    String(url).endsWith("/v1/projects/prj_one"),
+  );
+  const lanternReplayUrls = fetchMock.mock.calls
+    .map(([url]) => String(url))
+    .filter((url) => url.includes("/v1/projects/prj_one/chat/events"));
+  expect(lanternDetailCalls).toHaveLength(1);
+  expect(lanternReplayUrls).toHaveLength(1);
+  expect(lanternReplayUrls[0]).toContain("after=0");
+  expect(lanternReplayUrls[0]).toContain("limit=100");
 });
 
 it("defers generation overview while a creative turn can expose partial revisions", () => {

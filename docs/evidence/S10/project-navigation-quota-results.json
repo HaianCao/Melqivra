@@ -1,0 +1,14 @@
+{
+  "api_responses": 97,
+  "chat_event_page_size": 100,
+  "chat_history_cache_seconds": 60,
+  "http_429_responses": 0,
+  "maximum_observed_project_chat_events": 931,
+  "project_count": 11,
+  "request_quota_per_minute": 120,
+  "request_quota_remaining": 23,
+  "schema_version": 1,
+  "switch_count": 44,
+  "validated_in": "Chrome 157 headless",
+  "wav_download_count": 1
+}
