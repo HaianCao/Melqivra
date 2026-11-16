@@ -716,3 +716,28 @@ The other four full-song contracts and eight possible renders remain outside
 this authorization. Their US$2.580848 incremental maximum requires a separate
 post-pilot decision. No full-song provider call had begun when this contract was
 recorded.
+
+## Vietnamese full-song pilot attempt 1
+
+The client then executed ADR-0014 attempt 1. Both jobs were queued first and the
+single durable worker preserved global concurrency one. HeartMuLa ran once for
+137.480922 seconds and failed honestly with a CUDA out-of-memory error while
+requesting another 402 MiB with about 217 MiB free. It produced no artifact and
+was not retried.
+
+ACE received the slot next and succeeded on its single attempt. The pinned
+float32 route reported 13,023,777,280 bytes peak VRAM and 34.642584 seconds model
+execution. Its 34,560,078-byte WAV downloaded in 11.209225 seconds and passed an
+independent local SHA-256 check plus the complete 180-second PCM16 contract: 48
+kHz stereo, finite, non-silent, unclipped, -16.60 dBFS RMS, and 0.8913 absolute
+peak. Atomic publication created one immutable experimental Take Library entry.
+
+The final studio verification found and repaired one local publication bug: the
+new full-song publication job kind was initially omitted from the shared Take
+Library decoder. A regression now covers both experimental publication kinds.
+The live API lists the ACE take and serves the complete WAV with its checksum;
+both Modal apps are stopped with zero tasks. This result is technical evidence,
+not a Vietnamese quality claim, and it does not authorize retrying HeartMuLa or
+rendering the remaining eight files.
+
+Machine-readable evidence: `vietnamese-full-song-pilot-attempt-1.json`.

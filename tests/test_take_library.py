@@ -84,13 +84,18 @@ class TakeLibraryTests(unittest.TestCase):
 
     def test_experimental_publication_is_visible_without_normal_generation_route(self) -> None:
         job = generation_job()
-        experimental = replace(
-            job,
-            id="job_experimental",
-            kind="music.experiment.publish",
-        )
-        entries = takes_from_job(experimental, project_id=ProjectId("prj_music"))
-        self.assertEqual((TakeId("take_root"),), tuple(item.id for item in entries))
+        for kind in (
+            "music.experiment.publish",
+            "music.experiment.full_song_publish",
+        ):
+            with self.subTest(kind=kind):
+                experimental = replace(
+                    job,
+                    id="job_experimental",
+                    kind=kind,
+                )
+                entries = takes_from_job(experimental, project_id=ProjectId("prj_music"))
+                self.assertEqual((TakeId("take_root"),), tuple(item.id for item in entries))
 
 
 if __name__ == "__main__":
