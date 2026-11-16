@@ -634,3 +634,31 @@ The final read-only Chrome replay traverses all five projects, all twenty
 documents, and the zero-job/zero-candidate assertions with no browser error. The
 accelerated automation uses the existing configurable development quota at 600
 requests per minute; the normal product default remains unchanged.
+
+## Bounded Vietnamese dual-backend attempt 1
+
+Accepted ADR-0013 and checkpoint `2f1a8bb` froze the five promoted song
+contracts and bound two experimental Modal T4 jobs to request checksum
+`f63dc51116692015ee589e1532feaa0ea888e6be4213b0afe62c75a992609e18`.
+The client approved a US$1.00 aggregate ceiling against a calculated US$0.645958
+public-list-price maximum. Both jobs were queued before execution and one durable
+worker preserved global concurrency one. Automatic retry, provider/model/GPU/
+precision/language fallback, LM use, and private reference media were disabled.
+
+Both first attempts failed honestly and produced no published artifact.
+HeartMuLa allocated a T4 and reached inference, but the first unsupported-
+Vietnamese output failed the required PCM16 duration/silence/clipping contract
+after 285.241344 seconds. ACE then received the single slot, allocated a T4,
+restored the pinned cache, and failed after 102.526377 seconds because the Modal
+function process could not import the ACE package from the pinned source virtual
+environment before inference. Each durable job has `attempt_count=1`; neither
+was retried or converted to another backend.
+
+Both Modal apps are stopped with zero active tasks. The local follow-up hardens
+HeartMuLa diagnostics and conditionally attenuates only an otherwise-valid
+clipped PCM16 output, and makes the ACE source virtual environment visible to
+the function interpreter. Those changes do not authorize another provider call.
+A replacement attempt requires a new explicit cost ceiling and retry decision.
+No audio-quality or Vietnamese-quality claim is supported by this result.
+
+Machine-readable evidence: `vietnamese-dual-backend-attempt-1.json`.

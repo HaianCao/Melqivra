@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ from agent_music.backends.heartmula import (  # noqa: E402
     HEARTMULA_SOURCE_REVISION,
     HeartLibEngine,
 )
+from agent_music.domain import JsonObject  # noqa: E402
 from agent_music.s05_preflight import (  # noqa: E402
     HEARTMULA_CACHE_KEY,
     HEARTMULA_DIRECT_DEPENDENCIES,
@@ -86,6 +88,40 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _validate_and_peak_normalize(path: Path, *, duration_seconds: float) -> JsonObject:
+    validation = validate_pcm16_wav(path, expected_duration_seconds=duration_seconds)
+    if validation.get("passed") is True:
+        return validation
+    if (
+        validation.get("clipped") is True
+        and validation.get("silent") is False
+        and validation.get("duration_matches") is True
+    ):
+        normalized = path.with_suffix(".normalized.wav")
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(path),
+                "-filter:a",
+                "volume=0.95",
+                "-c:a",
+                "pcm_s16le",
+                str(normalized),
+            ],
+            check=True,
+            timeout=180,
+        )
+        normalized.replace(path)
+        validation = validate_pcm16_wav(path, expected_duration_seconds=duration_seconds)
+        validation["peak_safety_normalized"] = True
+    return validation
 
 
 def _request(request_json: str) -> tuple[str, tuple[Any, ...], dict[str, object]]:
@@ -154,12 +190,15 @@ def run_batch(request_json: str) -> str:
                 temperature=1.0,
                 cfg_scale=1.5,
             )
-            validation = validate_pcm16_wav(
+            validation = _validate_and_peak_normalize(
                 output_path,
-                expected_duration_seconds=song.duration_seconds,
+                duration_seconds=song.duration_seconds,
             )
             if validation.get("passed") is not True:
-                raise RuntimeError(f"HeartMuLa song {index} failed audio validation")
+                safe_validation = json.dumps(validation, ensure_ascii=True, sort_keys=True)
+                raise RuntimeError(
+                    f"HeartMuLa song {index} failed audio validation: {safe_validation}"
+                )
             artifacts.append(
                 {
                     "project_id": str(song.project_id),
@@ -195,6 +234,7 @@ def run_batch(request_json: str) -> str:
                 "provider_cli": "1.6.3",
                 "gpu": "T4",
                 "unsupported_language_experiment": True,
+                "peak_safety_normalization": "conditional_0.95_volume",
                 "automatic_retry": False,
                 "fallback": False,
             },
