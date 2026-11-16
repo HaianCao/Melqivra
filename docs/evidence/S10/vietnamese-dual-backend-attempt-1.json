@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-11-16",
+  "experiment_id": "s10_vi_dual_backend_20261116",
+  "request_checksum": "f63dc51116692015ee589e1532feaa0ea888e6be4213b0afe62c75a992609e18",
+  "authorization": {
+    "approved_max_metered_usd": 1.0,
+    "estimated_aggregate_max_usd": 0.645958,
+    "automatic_retry": false,
+    "fallback": false,
+    "reference_media_used": false,
+    "concurrency": 1
+  },
+  "jobs": [
+    {
+      "job_id": "43db1db2-f219-48dd-a98c-bcff5c4c3510",
+      "backend_id": "heartmula_3b_vi_experimental",
+      "state": "failed",
+      "attempt_count": 1,
+      "elapsed_seconds": 285.241344,
+      "gpu_allocated": true,
+      "failure_class": "audio_validation_failed",
+      "failure_summary": "The first Vietnamese output failed the required PCM16 duration, silence, or clipping contract.",
+      "published_artifact_count": 0
+    },
+    {
+      "job_id": "90c8c484-5485-49e4-923a-640af889db01",
+      "backend_id": "ace_step_float32_vi_experimental",
+      "state": "failed",
+      "attempt_count": 1,
+      "elapsed_seconds": 102.526377,
+      "gpu_allocated": true,
+      "failure_class": "runtime_import_failed",
+      "failure_summary": "The Modal function could not import the ACE package from the pinned source virtual environment before inference.",
+      "published_artifact_count": 0
+    }
+  ],
+  "provider_cleanup": {
+    "heartmula_app_state": "stopped",
+    "heartmula_active_tasks": 0,
+    "ace_app_state": "stopped",
+    "ace_active_tasks": 0
+  },
+  "published_take_count": 0,
+  "quality_claim_eligible": false,
+  "retry_authorized": false
+}

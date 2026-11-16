@@ -6,6 +6,7 @@ import hashlib
 import importlib
 import json
 import shutil
+import site
 import subprocess
 import sys
 import time
@@ -213,6 +214,7 @@ def run_batch(request_json: str) -> str:
     benchmark = importlib.import_module("s01_benchmark")
     benchmark.sanitize_runtime_environment()
     benchmark.configure_precision("float32")
+    site.addsitedir(str(REMOTE_SOURCE / ".venv" / "lib" / "python3.12" / "site-packages"))
     handler_module = importlib.import_module("acestep.handler")
     inference_module = importlib.import_module("acestep.inference")
     torch = importlib.import_module("torch")
