@@ -662,3 +662,37 @@ A replacement attempt requires a new explicit cost ceiling and retry decision.
 No audio-quality or Vietnamese-quality claim is supported by this result.
 
 Machine-readable evidence: `vietnamese-dual-backend-attempt-1.json`.
+
+## Five-song full-length conversation exercise
+
+The client changed the target from 30-second comparisons to complete Vietnamese
+songs and authorized continued real-client testing. Five existing projects were
+therefore extended through ordinary browser chat to exactly 180 seconds. Each
+conversation added a producer review, duration-balanced Brief and ten-section
+Blueprint, complete Lyrics expansion, client-style Lyrics revision, and a
+two-take Generation Plan. The final authoritative replay reports 20 promoted
+documents, 20--51 lyric lines per song, zero browser errors, and zero GPU jobs.
+
+The longer conversations found three defects. Generic document edit tools did
+not expose their nested canonical schemas, so the planner could repeatedly send
+malformed Blueprint payloads. The browser also loaded Generate while a turn was
+between dependent document commits, causing avoidable 409 responses for a
+temporarily inconsistent contract. Finally, one direct Bridge-only Lyrics edit
+replaced the complete document with five lines. The full 33-line immutable
+revision was restored and accepted, and its Generation Plan was recompiled
+against the exact restored revision.
+
+The tool boundary now publishes canonical Brief, Blueprint, and Lyrics payload
+schemas. Agent Lyrics edits cannot remove any existing line ID and receive a
+bounded correction directing narrow changes through the hydrated rewrite tool.
+Generate overview loading waits until the authoritative conversation is idle.
+Focused regressions cover both boundaries, and a final clean browser replay
+verifies all five recovered full-song contracts without exposing private lyrics.
+
+No paid provider or GPU operation was authorized by this planning checkpoint.
+A conservative staged precheck proposes one 180-second pilot per backend before
+the remaining eight files. The public-list maximum is US$0.645212 for the two
+pilots and US$3.226060 for all ten files. A new exact client ceiling remains
+required before any allocation.
+
+Machine-readable evidence: `five-song-full-length-planning.json`.

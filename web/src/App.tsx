@@ -1056,6 +1056,13 @@ export function chatReplayPollMilliseconds(
   return receivingText ? 150 : 1000;
 }
 
+export function generationOverviewCanLoad(
+  generationReady: boolean,
+  activeTurnId: string | null,
+): boolean {
+  return generationReady && activeTurnId === null;
+}
+
 function ChatStudio({
   project,
   selections,
@@ -1190,10 +1197,12 @@ function ChatStudio({
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([documentType, revisionId]) => `${documentType}:${revisionId}`)
     .join(":");
+  const activeTurnId = conversation?.active_turn_id ?? null;
+  const active = activeTurnId !== null;
 
   useEffect(() => {
     let current = true;
-    if (!generationReady) {
+    if (!generationOverviewCanLoad(generationReady, activeTurnId)) {
       setGenerationOverview(null);
       return () => {
         current = false;
@@ -1214,7 +1223,7 @@ function ChatStudio({
     return () => {
       current = false;
     };
-  }, [generationContractKey, generationReady, project.id]);
+  }, [activeTurnId, generationContractKey, generationReady, project.id]);
 
   useEffect(() => {
     const durableJobs = new Map<string, string>();
@@ -1281,14 +1290,12 @@ function ChatStudio({
     event.currentTarget.form?.requestSubmit();
   }
 
-  const active = conversation?.active_turn_id !== null && conversation !== null;
   useEffect(() => {
     if (conversation !== null && !active) {
       setGenerationBusyBackend(null);
     }
   }, [active, conversation]);
   const visibleEvents = coalesceChatEvents(events);
-  const activeTurnId = conversation?.active_turn_id ?? null;
   const timeline = chatTimeline(visibleEvents, activeTurnId);
   const activeThinkingVisible = timeline.some(
     (item) => item.kind === "thinking" && item.active,

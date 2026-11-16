@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-11-16",
+  "status": "full_length_planned",
+  "language": "vi",
+  "conversation_count": 5,
+  "target_duration_seconds": 180,
+  "intended_distinct_prompts": 27,
+  "automatic_retries_observed": true,
+  "gpu_activity": false,
+  "published_take_count": 0,
+  "final_browser_replay": {
+    "browser_errors": 0,
+    "generation_jobs": 0,
+    "all_documents_promoted": true
+  },
+  "regressions": [
+    {
+      "name": "underspecified_nested_edit_schema",
+      "status": "fixed",
+      "result": "Brief, Blueprint, and Lyrics edit tools now advertise their canonical nested fields."
+    },
+    {
+      "name": "generation_overview_during_partial_turn",
+      "status": "fixed",
+      "result": "The browser defers generation overview loading while an authoritative chat turn is active."
+    },
+    {
+      "name": "narrow_lyrics_edit_dropped_existing_lines",
+      "status": "fixed_and_recovered",
+      "result": "Agent Lyrics edits must preserve every existing line ID; the affected full Lyrics revision was restored and its plan was recompiled."
+    }
+  ],
+  "provider_precheck": {
+    "phase_1_shape": "one 180-second HeartMuLa pilot and one 180-second ACE pilot",
+    "heartmula_public_list_max_usd": 0.454946,
+    "ace_public_list_max_usd": 0.190266,
+    "phase_1_aggregate_max_usd": 0.645212,
+    "remaining_eight_max_usd": 2.580848,
+    "all_ten_aggregate_max_usd": 3.22606,
+    "authorization_status": "requires exact new client ceiling before allocation"
+  },
+  "projects": [
+    {
+      "id": "after_rain",
+      "project_id": "prj_3ada9faee19f4cb58218fc5b148a5fe6",
+      "contract_sha256": "5cf9c4790ef0d695756823f7c68d50ca1d7d53eed304cbce35015fb6505dc681",
+      "blueprint_sections": 10,
+      "lyrics_lines": 33,
+      "generation_takes": 2
+    },
+    {
+      "id": "bridge_lights",
+      "project_id": "prj_6abcfde8af8b44c7b06e31263cecfce3",
+      "contract_sha256": "39f03809b6f165da0510abaee009a6d0ad33e09d133b46015bd3222ee36dc4bf",
+      "blueprint_sections": 10,
+      "lyrics_lines": 39,
+      "generation_takes": 2
+    },
+    {
+      "id": "two_am_message",
+      "project_id": "prj_0822ee6af725463d933b72f995a90d16",
+      "contract_sha256": "6cbe38e4768357bf8c2bf020e2caf03728df54ece1716eb396cb7899daf39532",
+      "blueprint_sections": 10,
+      "lyrics_lines": 23,
+      "generation_takes": 2
+    },
+    {
+      "id": "summer_touch",
+      "project_id": "prj_054a12ab4a1d46e1a8a5ccbaf64a13c1",
+      "contract_sha256": "34a17ff7c21c49924976e05fdef343ab8d196fe84ece2d6ec91116a9d215aa06",
+      "blueprint_sections": 10,
+      "lyrics_lines": 51,
+      "generation_takes": 2
+    },
+    {
+      "id": "hold_on",
+      "project_id": "prj_90e49b9e812a4b97a9eea794ef717c42",
+      "contract_sha256": "edcd36b9c4abd557d0813811e1fd65f15eea839147a53f05957bc09eb7a05b2f",
+      "blueprint_sections": 10,
+      "lyrics_lines": 20,
+      "generation_takes": 2
+    }
+  ]
+}

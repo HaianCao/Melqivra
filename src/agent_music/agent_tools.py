@@ -77,7 +77,7 @@ class ProjectToolService:
                         {
                             "expected_parent_id": {"type": ["string", "null"]},
                             "reason": {"type": "string"},
-                            "payload": {"type": "object"},
+                            "payload": _document_payload_schema(document_type),
                         },
                         ("expected_parent_id", "reason", "payload"),
                     ),
@@ -249,6 +249,8 @@ class ProjectToolService:
                     if isinstance(current_document_id, str) and current_document_id.strip()
                     else f"doc_{document_type.value}"
                 )
+            if document_type is DocumentType.LYRICS and current_payload is not None:
+                _reject_agent_lyrics_deletion(current_payload, proposed_payload)
             normalized_payload = (
                 proposed_payload
                 if document_type is DocumentType.GENERATION_PLAN
@@ -357,3 +359,95 @@ def _object_schema(properties: JsonObject, required: tuple[str, ...] = ()) -> Js
         "required": list(required),
         "additionalProperties": False,
     }
+
+
+def _document_payload_schema(document_type: DocumentType) -> JsonObject:
+    string_list: JsonObject = {"type": "array", "items": {"type": "string"}}
+    if document_type is DocumentType.BRIEF:
+        properties: JsonObject = {
+            "id": {"type": "string"},
+            "concept": {"type": "string"},
+            "audience": {"type": "string"},
+            "language": {"type": "string"},
+            "genres": string_list,
+            "moods": string_list,
+            "tempo_bpm": {"type": ["integer", "null"]},
+            "duration_seconds": {"type": "number"},
+            "vocal": {"type": "string"},
+            "references": string_list,
+            "exclusions": string_list,
+            "user_lyrics": {"type": ["string", "null"]},
+            "lyrics_rights": {"type": "string"},
+            "style_description": {"type": "string"},
+        }
+        return _object_schema(properties, tuple(properties))
+    if document_type is DocumentType.BLUEPRINT:
+        section_properties: JsonObject = {
+            "id": {"type": "string"},
+            "name": {"type": "string"},
+            "duration_seconds": {"type": "number"},
+            "energy": {"type": "number", "minimum": 0, "maximum": 1},
+            "narrative_role": {"type": "string"},
+            "instrumentation": string_list,
+            "delivery": {"type": "string"},
+            "transition": {"type": "string"},
+            "is_climax": {"type": "boolean"},
+        }
+        return _object_schema(
+            {
+                "id": {"type": "string"},
+                "sections": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": _object_schema(
+                        section_properties,
+                        tuple(section_properties),
+                    ),
+                },
+            },
+            ("id", "sections"),
+        )
+    if document_type is DocumentType.LYRICS:
+        line_properties: JsonObject = {
+            "id": {"type": "string"},
+            "section_id": {"type": "string"},
+            "text": {"type": "string"},
+            "locked": {"type": "boolean"},
+        }
+        return _object_schema(
+            {
+                "id": {"type": "string"},
+                "language": {"type": "string"},
+                "lines": {
+                    "type": "array",
+                    "items": _object_schema(line_properties, tuple(line_properties)),
+                },
+                "source_rights": {"type": "string"},
+            },
+            ("id", "language", "lines", "source_rights"),
+        )
+    return {"type": "object"}
+
+
+def _reject_agent_lyrics_deletion(current: JsonObject, proposed: JsonObject) -> None:
+    missing = _lyrics_line_ids(current) - _lyrics_line_ids(proposed)
+    if missing:
+        raise ValueError(
+            "Agent Lyrics edits must preserve every existing line ID; use "
+            "creative.lyrics.rewrite for a narrow change"
+        )
+
+
+def _lyrics_line_ids(payload: Mapping[str, JsonValue]) -> set[str]:
+    lines = payload.get("lines")
+    if not isinstance(lines, list):
+        raise TypeError("lyrics lines must be an array")
+    identifiers: set[str] = set()
+    for line in lines:
+        if not isinstance(line, dict):
+            raise TypeError("lyric line must be an object")
+        line_id = line.get("id")
+        if not isinstance(line_id, str) or not line_id.strip():
+            raise TypeError("lyric line id must be a non-empty string")
+        identifiers.add(line_id)
+    return identifiers

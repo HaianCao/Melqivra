@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 
-import App, { chatReplayPollMilliseconds } from "./App";
+import App, { chatReplayPollMilliseconds, generationOverviewCanLoad } from "./App";
 import type {
   ChatEvent,
   DocumentState,
@@ -748,6 +748,12 @@ it("polls slowly during planner work and accelerates only for active text deltas
   expect(chatReplayPollMilliseconds("turn_agent", [proposal])).toBe(1000);
   expect(chatReplayPollMilliseconds("turn_agent", [proposal, otherTurnDelta])).toBe(1000);
   expect(chatReplayPollMilliseconds("turn_agent", [proposal, activeDelta])).toBe(150);
+});
+
+it("defers generation overview while a creative turn can expose partial revisions", () => {
+  expect(generationOverviewCanLoad(true, "turn_active")).toBe(false);
+  expect(generationOverviewCanLoad(true, null)).toBe(true);
+  expect(generationOverviewCanLoad(false, null)).toBe(false);
 });
 
 it("approves an exact generation contract and recovers failed queue state", async () => {
