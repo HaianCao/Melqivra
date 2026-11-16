@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from agent_music.domain import ProjectId, TakeId
 from agent_music.models import GpuJob, JobState
@@ -80,6 +81,16 @@ class TakeLibraryTests(unittest.TestCase):
                 project_id=ProjectId("prj_other"),
                 take_id=TakeId("take_root"),
             )
+
+    def test_experimental_publication_is_visible_without_normal_generation_route(self) -> None:
+        job = generation_job()
+        experimental = replace(
+            job,
+            id="job_experimental",
+            kind="music.experiment.publish",
+        )
+        entries = takes_from_job(experimental, project_id=ProjectId("prj_music"))
+        self.assertEqual((TakeId("take_root"),), tuple(item.id for item in entries))
 
 
 if __name__ == "__main__":
