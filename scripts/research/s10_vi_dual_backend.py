@@ -96,10 +96,12 @@ class ExperimentalModalBatchRunner(GpuRunner):
         executable: str,
         transfer_root: Path,
         executions: Sequence[BackendExecution],
+        expected_artifact_count: int = 5,
     ) -> None:
         self._executable = executable
         self._transfer_root = transfer_root.resolve()
         self._executions = {item.backend_id: item for item in executions}
+        self._expected_artifact_count = expected_artifact_count
         self._state = RunnerState.ABSENT
         self._version_checked = False
         self._active_client: ModalCliClient | None = None
@@ -213,8 +215,11 @@ class ExperimentalModalBatchRunner(GpuRunner):
         result: Mapping[str, object],
     ) -> str:
         raw_artifacts = result.get("artifacts")
-        if not isinstance(raw_artifacts, list) or len(raw_artifacts) != 5:
-            raise ValueError("Experimental backend must return exactly five artifacts")
+        if (
+            not isinstance(raw_artifacts, list)
+            or len(raw_artifacts) != self._expected_artifact_count
+        ):
+            raise ValueError("Experimental backend returned an unexpected artifact count")
         paths: list[PurePosixPath] = []
         for raw in raw_artifacts:
             if not isinstance(raw, dict):

@@ -696,3 +696,23 @@ pilots and US$3.226060 for all ten files. A new exact client ceiling remains
 required before any allocation.
 
 Machine-readable evidence: `five-song-full-length-planning.json`.
+
+## Authorized Vietnamese full-song pilots
+
+Accepted ADR-0014 isolates the client-approved phase-one execution from the
+exhausted 30-second ADR-0013 attempt. The exact contract freezes one promoted
+180-second project and queues two durable concurrency-one Modal T4 jobs: one
+HeartMuLa take and one direct ACE float32 take. Automatic retry and all provider,
+GPU, model, precision, and language fallbacks remain disabled; LM and private
+reference media remain unused.
+
+The calculated aggregate public-list maximum is US$0.645212 under the existing
+pinned function limits. The client explicitly approved an exact US$1.00 metered
+ceiling. A successful result must survive independent download checksum, PCM16,
+duration, finite-sample, silence, and clipping validation before atomic artifact
+and experimental Take Library publication. A failed backend receives no retry.
+
+The other four full-song contracts and eight possible renders remain outside
+this authorization. Their US$2.580848 incremental maximum requires a separate
+post-pilot decision. No full-song provider call had begun when this contract was
+recorded.

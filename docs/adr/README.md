@@ -21,6 +21,10 @@ with a new ADR that links to and supersedes the old one.
 | [0008](0008-web-studio-is-a-same-origin-client.md) | Same-origin typed web studio | Accepted |
 | [0009](0009-evaluation-evidence-is-immutable-and-claim-bounded.md) | Immutable, claim-bounded evaluation evidence | Accepted |
 | [0010](0010-user-confirmations-resolve-exact-pending-chat-actions.md) | User confirmations resolve exact pending chat actions | Accepted |
+| [0011](0011-generation-approval-pins-current-working-contract.md) | Generation approval pins the current working contract | Accepted |
+| [0012](0012-configured-chat-promotes-validated-documents.md) | Configured chat promotes validated documents | Accepted |
+| [0013](0013-bound-vietnamese-dual-backend-experiments.md) | Bound unsupported Vietnamese dual-backend experiments | Accepted |
+| [0014](0014-bound-vietnamese-full-song-pilots.md) | Bound Vietnamese full-song dual-backend pilots | Accepted |
 
 Use [0000-template.md](0000-template.md) for new decisions.
 

@@ -35,18 +35,36 @@ from agent_music.s05_preflight import (  # noqa: E402
     validate_cache,
 )
 from agent_music.s10_vi_experiment import (  # noqa: E402
-    EXPERIMENT_ID,
+    EXPERIMENT_ID as LEGACY_EXPERIMENT_ID,
+)
+from agent_music.s10_vi_experiment import (  # noqa: E402
     HEARTMULA_EXPERIMENT_BACKEND_ID,
-    experiment_request_checksum,
-    song_contract_from_json,
-    validate_experiment_authorization,
+)
+from agent_music.s10_vi_experiment import (  # noqa: E402
+    experiment_request_checksum as legacy_request_checksum,
+)
+from agent_music.s10_vi_experiment import (  # noqa: E402
+    song_contract_from_json as legacy_song_contract_from_json,
+)
+from agent_music.s10_vi_experiment import (  # noqa: E402
+    validate_experiment_authorization as validate_legacy_authorization,
+)
+from agent_music.s10_vi_full_song_pilot import (  # noqa: E402
+    EXPERIMENT_ID as FULL_SONG_EXPERIMENT_ID,
+)
+from agent_music.s10_vi_full_song_pilot import (  # noqa: E402
+    pilot_request_checksum,
+    validate_pilot_authorization,
+)
+from agent_music.s10_vi_full_song_pilot import (  # noqa: E402
+    song_contract_from_json as full_song_contract_from_json,
 )
 
 APP_NAME = "melqivra-s10-heartmula-vi-batch"
 CACHE_ROOT = Path("/cache")
 MODEL_ROOT = CACHE_ROOT / "models" / HEARTMULA_CACHE_KEY
 MANIFEST_PATH = MODEL_ROOT / "cache-manifest.json"
-RUN_ROOT = CACHE_ROOT / "runs" / "s10" / EXPERIMENT_ID / "heartmula"
+RUNS_ROOT = CACHE_ROOT / "runs" / "s10"
 SOURCE_ROOT = Path("/opt/heartlib")
 
 volume = modal.Volume.from_name(HEARTMULA_VOLUME_NAME)
@@ -124,29 +142,41 @@ def _validate_and_peak_normalize(path: Path, *, duration_seconds: float) -> Json
     return validation
 
 
-def _request(request_json: str) -> tuple[str, tuple[Any, ...], dict[str, object]]:
+def _request(request_json: str) -> tuple[str, str, tuple[Any, ...], dict[str, object]]:
     raw = json.loads(request_json)
     if not isinstance(raw, dict):
         raise ValueError("Experiment request must be an object")
-    if raw.get("experiment_id") != EXPERIMENT_ID:
-        raise ValueError("Experiment identity changed")
+    experiment_id = raw.get("experiment_id")
     if raw.get("backend_id") != HEARTMULA_EXPERIMENT_BACKEND_ID:
         raise ValueError("HeartMuLa batch selected a different backend")
     raw_songs = raw.get("songs")
     if not isinstance(raw_songs, list) or not all(isinstance(item, dict) for item in raw_songs):
         raise ValueError("Experiment songs must be an object array")
-    songs = tuple(song_contract_from_json(cast(dict[str, object], item)) for item in raw_songs)
-    checksum = experiment_request_checksum(songs)
+    songs: tuple[Any, ...]
+    if experiment_id == LEGACY_EXPERIMENT_ID:
+        songs = tuple(
+            legacy_song_contract_from_json(cast(dict[str, object], item)) for item in raw_songs
+        )
+        checksum = legacy_request_checksum(songs)
+        validate_authorization = validate_legacy_authorization
+    elif experiment_id == FULL_SONG_EXPERIMENT_ID:
+        songs = tuple(
+            full_song_contract_from_json(cast(dict[str, object], item)) for item in raw_songs
+        )
+        checksum = pilot_request_checksum(songs)
+        validate_authorization = validate_pilot_authorization
+    else:
+        raise ValueError("Experiment identity changed")
     if raw.get("request_checksum") != checksum:
         raise ValueError("Experiment request checksum changed")
     authorization = raw.get("authorization")
     if not isinstance(authorization, dict):
         raise ValueError("Experiment authorization must be an object")
-    validate_experiment_authorization(
+    validate_authorization(
         cast(dict[str, object], authorization),
         request_checksum=checksum,
     )
-    return checksum, songs, cast(dict[str, object], authorization)
+    return str(experiment_id), checksum, songs, cast(dict[str, object], authorization)
 
 
 @app.function(  # type: ignore[untyped-decorator]
@@ -162,7 +192,7 @@ def _request(request_json: str) -> tuple[str, tuple[Any, ...], dict[str, object]
 def run_batch(request_json: str) -> str:
     """Generate exactly one unsupported-language take for each frozen song."""
 
-    checksum, songs, _authorization = _request(request_json)
+    experiment_id, checksum, songs, _authorization = _request(request_json)
     volume.reload()
     if not MANIFEST_PATH.is_file():
         raise RuntimeError("HeartMuLa cache manifest is missing")
@@ -170,7 +200,8 @@ def run_batch(request_json: str) -> str:
     if recorded_manifest.get("verified_hashes") is not True:
         raise RuntimeError("HeartMuLa cache was not checksum-verified")
     validate_cache(MODEL_ROOT, verify_hashes=False)
-    output_root = RUN_ROOT / checksum
+    backend_run_root = RUNS_ROOT / experiment_id / "heartmula"
+    output_root = backend_run_root / checksum
     if output_root.exists():
         raise FileExistsError("HeartMuLa experiment output already exists")
     output_root.mkdir(parents=True)
@@ -216,14 +247,14 @@ def run_batch(request_json: str) -> str:
             )
         volume.commit()
     except BaseException:
-        if output_root.exists() and output_root.parent == RUN_ROOT:
+        if output_root.exists() and output_root.parent == backend_run_root:
             shutil.rmtree(output_root)
             volume.commit()
         raise
     return json.dumps(
         {
             "status": "succeeded",
-            "experiment_id": EXPERIMENT_ID,
+            "experiment_id": experiment_id,
             "backend_id": HEARTMULA_EXPERIMENT_BACKEND_ID,
             "backend_revision": HEARTMULA_SOURCE_REVISION,
             "request_checksum": checksum,
