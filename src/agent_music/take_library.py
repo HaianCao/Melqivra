@@ -62,7 +62,7 @@ def takes_from_job(job: GpuJob, *, project_id: ProjectId) -> tuple[TakeLibraryEn
 
     if job.state is not JobState.SUCCEEDED:
         return ()
-    if job.kind == "music.generate":
+    if job.kind in {"music.generate", "music.experiment.publish"}:
         request = _required_mapping(job.payload, "generation_request")
         result_name = "generation"
     elif job.kind == "music.iterate":
