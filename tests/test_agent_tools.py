@@ -202,6 +202,26 @@ class ProjectToolServiceTests(unittest.TestCase):
         )
         self.assertEqual(before, after)
 
+    def test_agent_lyrics_edit_cannot_drop_existing_lines(self) -> None:
+        payload = self._lyrics_payload("bridge replacement")
+        payload["lines"] = []
+        with self.assertRaises(ToolPolicyError) as raised:
+            self.registry.invoke(
+                ToolContext(self.owner, self.project_id, "agent"),
+                ToolCall(
+                    "drop_existing_lyrics",
+                    "lyrics.edit",
+                    {
+                        "expected_parent_id": str(self.first.id),
+                        "reason": "narrow bridge edit",
+                        "payload": payload,
+                    },
+                ),
+            )
+        self.assertIn("preserve every existing line ID", raised.exception.planner_detail or "")
+        index = self.repository.get_index(owner_id=self.owner, project_id=self.project_id)
+        self.assertEqual(self.first.id, index.selections[0].working_revision_id)
+
     def test_edit_normalizes_null_sentinel_and_classifies_stale_parent(self) -> None:
         brief_payload = {
             "concept": "Energetic Vietnamese pop",
@@ -385,6 +405,35 @@ class ProjectToolServiceTests(unittest.TestCase):
         self.assertEqual(revision_id, selection.working_revision_id)
         self.assertEqual(revision_id, selection.accepted_revision_id)
         self.assertNotIn("revision.accept", repr(registry.schemas()))
+
+    def test_edit_schemas_describe_canonical_nested_document_fields(self) -> None:
+        schemas = {
+            str(schema["function"]["name"]): schema["function"]["parameters"]
+            for schema in self.registry.schemas()
+        }
+        brief_payload = schemas["brief.edit"]["properties"]["payload"]
+        self.assertIn("duration_seconds", brief_payload["required"])
+        blueprint_payload = schemas["blueprint.edit"]["properties"]["payload"]
+        section = blueprint_payload["properties"]["sections"]["items"]
+        self.assertEqual(
+            {
+                "id",
+                "name",
+                "duration_seconds",
+                "energy",
+                "narrative_role",
+                "instrumentation",
+                "delivery",
+                "transition",
+                "is_climax",
+            },
+            set(section["required"]),
+        )
+        lyrics_payload = schemas["lyrics.edit"]["properties"]["payload"]
+        self.assertEqual(
+            {"id", "section_id", "text", "locked"},
+            set(lyrics_payload["properties"]["lines"]["items"]["required"]),
+        )
 
 
 if __name__ == "__main__":
