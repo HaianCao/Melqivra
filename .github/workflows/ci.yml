@@ -76,6 +76,20 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Install locked dependencies
         run: uv sync --locked --extra dev
+      - name: Ensure FFmpeg is available for audio export tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+      - name: Ensure FFmpeg is available for audio export tests (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install -y ffmpeg
+          }
       - name: Check formatting
         run: uv run --frozen ruff format --check src tests scripts
       - name: Lint
