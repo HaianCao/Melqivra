@@ -527,10 +527,10 @@ async function main() {
     const streamedStates = new Set();
     const streamDeadline = Date.now() + 30_000;
     while (Date.now() < streamDeadline && (await agentMessage.count()) === 0) {
-      if ((await streamingMessage.count()) > 0) {
-        const partialResponse = await streamingMessage.textContent();
-        if (partialResponse !== null) streamedStates.add(partialResponse);
-      }
+      const partialResponse = await streamingMessage.evaluateAll(
+        (elements) => elements[0]?.textContent ?? null,
+      );
+      if (partialResponse !== null) streamedStates.add(partialResponse);
       await new Promise((resolve) => setTimeout(resolve, 40));
     }
     await agentMessage.waitFor({ timeout: 30_000 });

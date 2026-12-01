@@ -224,6 +224,13 @@ def _reset_database(dsn: str) -> None:
             """
             TRUNCATE TABLE
                 api_rate_limit_counters,
+                evaluation_telemetry_events,
+                evaluation_ratings,
+                evaluation_assignments,
+                evaluation_metrics,
+                evaluation_reports,
+                evaluation_candidates,
+                evaluation_experiments,
                 artifacts,
                 artifact_batches,
                 chat_events,
