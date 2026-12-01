@@ -1274,26 +1274,32 @@ class ApiServiceBoundaryTests(unittest.IsolatedAsyncioTestCase):
         turn_id = str(submitted.json()["turn_id"])
         self.assertFalse(submitted.json()["replayed"])
 
-        replayed_events: list[dict[str, object]] = []
         conversation: dict[str, object] = {}
         for _ in range(40):
-            replayed_events = []
-            cursor = "0"
-            while True:
-                replay = await self.client.get(
-                    f"/v1/projects/{project.id}/chat/events?after={cursor}&limit=2",
-                    headers=headers,
-                )
-                self.assertEqual(200, replay.status_code, replay.text)
-                replayed_events.extend(replay.json()["items"])
-                conversation = replay.json()["conversation"]
-                next_cursor = replay.json()["next_cursor"]
-                if next_cursor is None:
-                    break
-                cursor = str(next_cursor)
+            poll = await self.client.get(
+                f"/v1/projects/{project.id}/chat/events?after=0&limit=1",
+                headers=headers,
+            )
+            self.assertEqual(200, poll.status_code, poll.text)
+            conversation = poll.json()["conversation"]
             if conversation["active_turn_id"] is None:
                 break
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
+
+        replayed_events: list[dict[str, object]] = []
+        cursor = "0"
+        while True:
+            replay = await self.client.get(
+                f"/v1/projects/{project.id}/chat/events?after={cursor}&limit=2",
+                headers=headers,
+            )
+            self.assertEqual(200, replay.status_code, replay.text)
+            replayed_events.extend(replay.json()["items"])
+            conversation = replay.json()["conversation"]
+            next_cursor = replay.json()["next_cursor"]
+            if next_cursor is None:
+                break
+            cursor = str(next_cursor)
 
         self.assertIsNone(conversation["active_turn_id"])
         event_types = [event["event_type"] for event in replayed_events]

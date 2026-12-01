@@ -505,19 +505,20 @@ async function main() {
     await composer.fill("Create a deterministic instrumental plan for CLI acceptance.");
     await composer.press("Enter");
     await page.getByRole("button", { name: "Stop response" }).waitFor();
-    const activeThinkingPanel = page.locator("details.thinking-panel.active").last();
-    await activeThinkingPanel.waitFor();
-    const activeThinkingTicker = await activeThinkingPanel
-      .locator(".thinking-ticker")
-      .evaluate((element) => {
-        const style = getComputedStyle(element);
-        const sweep = getComputedStyle(element, "::after");
-        return {
-          whiteSpace: style.whiteSpace,
-          overflow: style.overflow,
-          animationName: sweep.animationName,
-        };
-      });
+    const activeThinkingTickerHandle = await page.waitForFunction(() => {
+      const panels = document.querySelectorAll("details.thinking-panel.active .thinking-ticker");
+      const element = panels.item(panels.length - 1);
+      if (!(element instanceof HTMLElement) || !element.isConnected) return null;
+      const style = getComputedStyle(element);
+      const sweep = getComputedStyle(element, "::after");
+      if (!style.whiteSpace) return null;
+      return {
+        whiteSpace: style.whiteSpace,
+        overflow: style.overflow,
+        animationName: sweep.animationName,
+      };
+    });
+    const activeThinkingTicker = await activeThinkingTickerHandle.jsonValue();
     assert.equal(activeThinkingTicker.whiteSpace, "nowrap");
     assert.equal(activeThinkingTicker.overflow, "hidden");
     assert.equal(activeThinkingTicker.animationName, "thinking-sweep");
